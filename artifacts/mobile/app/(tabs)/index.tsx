@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import AiCoachWidget from "@/components/AiCoachWidget";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { customFetch } from "@workspace/api-client-react";
 import { MaterialIcons } from "@expo/vector-icons";
@@ -24,6 +24,7 @@ import {
 } from "react-native";
 import Svg, { Circle as SvgCircle, Path as SvgPath, Rect as SvgRect } from "react-native-svg";
 import Animated, {
+  Easing,
   FadeInDown,
   runOnJS,
   useAnimatedReaction,
@@ -38,7 +39,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
 import { useColors } from "@/hooks/useColors";
-import { isSocialOrGameApp, localDayKey } from "@/lib/usageStats";
+import { checkAndNotifyTargetAlerts } from "@/lib/targetAlerts";
+import { isSocialOrGameApp, localDayKey, useTargetMinutes } from "@/lib/usageStats";
 import {
   type AppUsageSummaryItem,
   type FocusSession,
@@ -292,12 +294,24 @@ function CounterNumber({ target, delay = 0, style: textStyle, animKey = 0 }: { t
     if (!isWeb) {
       count.value = 0;
       setDisplay(0);
-      count.value = withDelay(delay, withTiming(target, { duration: 950 }));
+      count.value = withDelay(
+        delay,
+        withTiming(target, { duration: 700, easing: Easing.out(Easing.cubic) })
+      );
     } else {
       setDisplay(target);
     }
   }, [target, delay, animKey]);
-  return <Text style={textStyle}>{display}</Text>;
+  return (
+    <Text
+      style={[textStyle, { fontVariant: ["tabular-nums"] }]}
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.75}
+    >
+      {display}
+    </Text>
+  );
 }
 
 function ScreenTimeCounter({ targetMinutes, delay = 0, style: textStyle, animKey = 0 }: { targetMinutes: number; delay?: number; style?: any; animKey?: number }) {
@@ -311,12 +325,24 @@ function ScreenTimeCounter({ targetMinutes, delay = 0, style: textStyle, animKey
     if (!isWeb) {
       count.value = 0;
       setDisplayMins(0);
-      count.value = withDelay(delay, withTiming(targetMinutes, { duration: 950 }));
+      count.value = withDelay(
+        delay,
+        withTiming(targetMinutes, { duration: 700, easing: Easing.out(Easing.cubic) })
+      );
     } else {
       setDisplayMins(targetMinutes);
     }
   }, [targetMinutes, delay, animKey]);
-  return <Text style={textStyle}>{formatDuration(displayMins)}</Text>;
+  return (
+    <Text
+      style={[textStyle, { fontVariant: ["tabular-nums"] }]}
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.7}
+    >
+      {formatDuration(displayMins)}
+    </Text>
+  );
 }
 
 // ─── App row ──────────────────────────────────────────────────────────────────
@@ -994,6 +1020,27 @@ export default function HomeScreen() {
   const [targetDoomScore, setTargetDoomScore] = useState<number | null>(null);
   const [refreshAnimKey, setRefreshAnimKey] = useState(0);
   const [localGoalsBackup, setLocalGoalsBackup] = useState<Goal[]>([]);
+  const [dismissedGoalIds, setDismissedGoalIds] = useState<string[]>([]);
+  const [targetDailyMinutes] = useTargetMinutes();
+
+  const loadLocalGoalSyncState = React.useCallback(async () => {
+    try {
+      const [backupRaw, dismissedRaw] = await Promise.all([
+        AsyncStorage.getItem("@hadaf/local_goals_backup_v1"),
+        AsyncStorage.getItem("@hadaf/dismissed_goal_cards_v1"),
+      ]);
+      if (backupRaw) {
+        const parsed = JSON.parse(backupRaw);
+        if (Array.isArray(parsed)) setLocalGoalsBackup(parsed);
+      }
+      if (dismissedRaw) {
+        const parsedDismissed = JSON.parse(dismissedRaw);
+        if (Array.isArray(parsedDismissed)) setDismissedGoalIds(parsedDismissed);
+      } else {
+        setDismissedGoalIds([]);
+      }
+    } catch {}
+  }, []);
 
   useEffect(() => {
     AsyncStorage.getItem(DOOM_TARGET_STORAGE_KEY)
@@ -1005,15 +1052,8 @@ export default function HomeScreen() {
       })
       .catch(() => {});
 
-    AsyncStorage.getItem("@hadaf/local_goals_backup_v1")
-      .then((raw) => {
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) setLocalGoalsBackup(parsed);
-        }
-      })
-      .catch(() => {});
-  }, []);
+    void loadLocalGoalSyncState();
+  }, [loadLocalGoalSyncState]);
 
   const handleSaveTargetDoomScore = (target: number) => {
     setTargetDoomScore(target);
@@ -1050,6 +1090,7 @@ export default function HomeScreen() {
   const { data: rawGoals, refetch: refetchGoals } = useListGoals();
   const goals = React.useMemo(() => {
     const serverList = Array.isArray(rawGoals) ? rawGoals : [];
+    const dismissedSet = new Set(dismissedGoalIds);
     const byId = new Map<string, Goal>();
     for (const g of serverList) byId.set(g.id, g);
     for (const lg of localGoalsBackup) {
@@ -1067,8 +1108,22 @@ export default function HomeScreen() {
         byId.set(lg.id, lg);
       }
     }
-    return Array.from(byId.values());
-  }, [rawGoals, localGoalsBackup]);
+    // Filter out goals deleted/dismissed on the Goals page so Home Daily Goals stays 100% synced!
+    return Array.from(byId.values()).filter((g) => {
+      if ((g as any).archived === true) return false;
+      if (dismissedSet.has(g.id) || dismissedSet.has(`${g.title}|${g.startTime}`)) {
+        return false;
+      }
+      return true;
+    });
+  }, [rawGoals, localGoalsBackup, dismissedGoalIds]);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      void loadLocalGoalSyncState();
+      void refetchGoals();
+    }, [loadLocalGoalSyncState, refetchGoals])
+  );
   const { data: rawAppUsage, refetch: refetchAppUsage } = useGetAppUsageSummary();
   const appUsage = Array.isArray(rawAppUsage) ? rawAppUsage : [];
   const { data: settings } = useGetUserSettings();
@@ -1309,11 +1364,7 @@ export default function HomeScreen() {
     setRefreshing(true);
     Haptics.selectionAsync();
     try {
-      const localRaw = await AsyncStorage.getItem("@hadaf/local_goals_backup_v1");
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        if (Array.isArray(parsed)) setLocalGoalsBackup(parsed);
-      }
+      await loadLocalGoalSyncState();
       // Refresh all Home cards (screen time, DoomScore, most used apps, goals, mood, streak) EXCEPT AI messages
       await Promise.allSettled([
         checkAndLoadStats(),
@@ -1458,6 +1509,17 @@ export default function HomeScreen() {
   const avgDoomScore = calculateDoomScore(avgScreenTime);
 
   const progressColor = doomScore < 30 ? "#4ade80" : doomScore < 70 ? "#facc15" : "#f87171";
+
+  // Point 11: Alert notification whenever daily screen time exceeds target OR DoomScore exceeds target DoomScore
+  useEffect(() => {
+    if (totalScreenMinutes <= 0 && doomScore <= 0) return;
+    void checkAndNotifyTargetAlerts({
+      totalScreenMinutes,
+      targetDailyMinutes,
+      doomScore,
+      targetDoomScore,
+    });
+  }, [totalScreenMinutes, targetDailyMinutes, doomScore, targetDoomScore]);
 
   const dailyGoalsOnly = goals.filter((g) => g.type === "daily");
   const displayDailyGoals = dailyGoalsOnly.length > 0 ? dailyGoalsOnly : goals;

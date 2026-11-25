@@ -174,7 +174,7 @@ const updateMeHandler = async (req: any, res: any): Promise<void> => {
     return;
   }
 
-  const { name, avatarUrl, email, phone, gender, age } = req.body || {};
+  const { name, avatarUrl, email, phone, country, gender, age } = req.body || {};
 
   // Verify email domain actually exists and can receive mail
   if (email) {
@@ -204,6 +204,7 @@ const updateMeHandler = async (req: any, res: any): Promise<void> => {
       .update(usersTable)
       .set({
         ...encryptedFields,
+        ...(country !== undefined && { country: country ? String(country).trim().toUpperCase() : null }),
         ...(avatarUrl !== undefined && { avatarUrl }),
       })
       .where(eq(usersTable.id, userId))

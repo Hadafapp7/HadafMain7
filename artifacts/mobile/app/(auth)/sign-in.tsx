@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { customFetch } from "@workspace/api-client-react";
 import { useSignIn, useSignUp } from "@clerk/expo/legacy";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -24,6 +25,12 @@ import * as Haptics from "expo-haptics";
 import BrandLogo from "@/components/BrandLogo";
 import KeyboardFloatingPreview, { useKeyboardState } from "@/components/KeyboardFloatingPreview";
 import { useColors } from "@/hooks/useColors";
+import {
+  COUNTRY_OPTIONS,
+  USER_COUNTRY_STORAGE_KEY,
+  findCountryByDialCode,
+  type CountryOption,
+} from "@/lib/countries";
 import { getDevicePhoneNumber, requestPhoneNumberHint, addPhoneNumberListener, showNativeNotification } from "../../modules/hadaf-native/src";
 
 export default function SignInScreen() {
@@ -37,9 +44,23 @@ export default function SignInScreen() {
   const [step, setStep] = useState<"identifier" | "otp">("identifier");
   const [email, setEmail] = useState("");
   
-  // Split phone states
+  // Country & split phone states (Point 4: ask user's country during signup to sync pricing & SMS)
+  const [selectedCountry, setSelectedCountry] = useState<CountryOption>(COUNTRY_OPTIONS[0]);
+  const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [countryCode, setCountryCode] = useState("+91");
   const [phoneDigits, setPhoneDigits] = useState("");
+  const selectedCountryRef = useRef<CountryOption>(COUNTRY_OPTIONS[0]);
+  useEffect(() => {
+    selectedCountryRef.current = selectedCountry;
+    AsyncStorage.setItem(USER_COUNTRY_STORAGE_KEY, selectedCountry.code).catch(() => {});
+  }, [selectedCountry]);
+
+  const handleSelectCountry = (c: CountryOption) => {
+    Haptics.selectionAsync();
+    setSelectedCountry(c);
+    setCountryCode(c.dialCode);
+    setShowCountryPicker(false);
+  };
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -325,9 +346,9 @@ export default function SignInScreen() {
 
       try {
         console.log("[SignIn] Requesting a fresh one-time code for:", fullPhone);
-        const otpReq = await customFetch<{ sent?: boolean; devOtp?: string; error?: string }>("/api/auth/phone-otp/request", {
+        const otpReq = await customFetch<{ sent?: boolean; smsDelivered?: boolean; devOtp?: string; error?: string }>("/api/auth/phone-otp/request", {
           method: "POST",
-          body: JSON.stringify({ phone: fullPhone }),
+          body: JSON.stringify({ phone: fullPhone, country: selectedCountryRef.current.code }),
         });
         if (!otpReq?.sent) {
           throw new Error(otpReq?.error || "Could not send the verification code.");
@@ -336,14 +357,16 @@ export default function SignInScreen() {
         devOtpRef.current = otpReq.devOtp ?? null;
         setOtp("");
         setStep("otp");
-        // Until SMS delivery is connected the server hands the code back so we can notify + autofill it.
+        // Show properly formatted HADAF-APP OTP message & autofill when devOtp is present
         if (otpReq.devOtp) {
-          showNativeNotification(
-            "Hadaf Verification Code",
-            `Your 6-digit verification code is ${otpReq.devOtp}`,
-            false,
-            0
-          );
+          if (!otpReq.smsDelivered) {
+            showNativeNotification(
+              "HADAF-APP",
+              `[HADAF-APP] Your Hadaf verification OTP is ${otpReq.devOtp}. Valid for 5 minutes.`,
+              false,
+              0
+            );
+          }
           autoFillOTP();
         }
         return;
@@ -427,7 +450,15 @@ export default function SignInScreen() {
     ]).start(() => {
       setTimeout(async () => {
         console.log("[Verification] Successful verification, activating session:", sessionId);
+        await AsyncStorage.setItem(USER_COUNTRY_STORAGE_KEY, selectedCountryRef.current.code).catch(() => {});
         await setActive!({ session: sessionId });
+        // Persist user's chosen country to database so pricing & SMS sync immediately
+        setTimeout(() => {
+          customFetch("/api/users/me", {
+            method: "PATCH",
+            body: JSON.stringify({ country: selectedCountryRef.current.code }),
+          }).catch(() => {});
+        }, 600);
       }, 1500);
     });
   };
@@ -449,7 +480,11 @@ export default function SignInScreen() {
         console.log("[Verification] Verifying phone one-time code...");
         const authData = await customFetch<{ ticket?: string; error?: string }>("/api/auth/phone-login", {
           method: "POST",
-          body: JSON.stringify({ phone: pendingPhoneRef.current, otp: code }),
+          body: JSON.stringify({
+            phone: pendingPhoneRef.current,
+            otp: code,
+            country: selectedCountryRef.current.code,
+          }),
         });
         if (!authData?.ticket) throw new Error(authData?.error || "Verification failed. Please try again.");
         const attempt = await signIn!.create({ strategy: "ticket", ticket: authData.ticket });
@@ -642,6 +677,78 @@ export default function SignInScreen() {
         <View style={styles.form}>
           {step === "identifier" ? (
             <>
+              {/* Country Selector (Point 4: syncs regional pricing ₹299 IN vs $10 Global & SMS dial code) */}
+              <Text style={[styles.label, { color: colors.foreground }]}>
+                Select your country
+              </Text>
+              <TouchableOpacity
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.card,
+                    borderColor: colors.border,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginBottom: 14,
+                  },
+                ]}
+                activeOpacity={0.8}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setShowCountryPicker(true);
+                }}
+              >
+                <Text style={{ fontSize: 15, fontFamily: "Inter_600SemiBold", color: colors.foreground }}>
+                  {selectedCountry.flag}  {selectedCountry.name} ({selectedCountry.dialCode})
+                </Text>
+                <MaterialCommunityIcons name="chevron-down" size={20} color={colors.mutedForeground} />
+              </TouchableOpacity>
+
+              <Modal
+                visible={showCountryPicker}
+                transparent
+                animationType="slide"
+                onRequestClose={() => setShowCountryPicker(false)}
+              >
+                <View style={styles.promptBackground}>
+                  <Pressable style={{ flex: 1 }} onPress={() => setShowCountryPicker(false)} />
+                  <View style={[styles.promptSheet, { backgroundColor: colors.card, maxHeight: "70%" }]}>
+                    <View style={styles.dragIndicator} />
+                    <Text style={[styles.promptTitle, { color: colors.foreground, marginBottom: 8 }]}>
+                      Select Country
+                    </Text>
+                    <ScrollView showsVerticalScrollIndicator={false}>
+                      {COUNTRY_OPTIONS.map((c) => {
+                        const isSel = c.code === selectedCountry.code;
+                        return (
+                          <TouchableOpacity
+                            key={c.code}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              paddingVertical: 13,
+                              paddingHorizontal: 12,
+                              borderRadius: 12,
+                              backgroundColor: isSel ? colors.primary + "12" : "transparent",
+                            }}
+                            onPress={() => handleSelectCountry(c)}
+                          >
+                            <Text style={{ fontSize: 15, fontFamily: isSel ? "Inter_700Bold" : "Inter_500Medium", color: colors.foreground }}>
+                              {c.flag}  {c.name}
+                            </Text>
+                            <Text style={{ fontSize: 13, fontFamily: "Inter_600SemiBold", color: colors.mutedForeground }}>
+                              {c.dialCode}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                </View>
+              </Modal>
+
               <Text style={[styles.label, { color: colors.foreground }]}>
                 {loginType === "phone" ? "Enter your mobile number" : "Enter your email address"}
               </Text>

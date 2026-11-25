@@ -64,7 +64,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
 import LockedOverlay from "@/components/LockedOverlay";
 import { useSubscription } from "@/hooks/useSubscription";
-import { hasUsagePermission, getDeviceUsageStats } from "../../modules/hadaf-native/src";
+import { hasUsagePermission, getDeviceUsageStats, getPeakSocialUsageWindow } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
 const SCREEN_W = Dimensions.get("window").width;
@@ -642,7 +642,9 @@ function KpiCard({ icon, label, value }: {
     >
       <MaterialIcons name={icon} size={22} color={colors.onSurface} />
       <Text style={[styles.kpiLabel, { color: colors.outline }]}>{label}</Text>
-      <Text style={[styles.kpiValue, { color: colors.onSurface }]}>{value}</Text>
+      <Text style={[styles.kpiValue, { color: colors.onSurface }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.68}>
+        {value}
+      </Text>
     </Animated.View>
   );
 }
@@ -1351,6 +1353,8 @@ export default function AnalyticsScreen() {
   const [refreshAnimKey, setRefreshAnimKey] = useState(0);
   const [nativeWeeklyApps, setNativeWeeklyApps] = useState<{ appName: string; category?: string; totalMinutes: number }[]>([]);
   const [nativeMonthlyApps, setNativeMonthlyApps] = useState<{ appName: string; category?: string; totalMinutes: number }[]>([]);
+  const [dashboardCachedApps, setDashboardCachedApps] = useState<{ appName: string; category?: string; dailyMinutes: number; totalMinutes: number }[]>([]);
+  const [dailyPeakWindow, setDailyPeakWindow] = useState<string | null>(null);
 
   const queryClient = useQueryClient();
   const createUsageEntry = useCreateAppUsageEntry();
@@ -1379,6 +1383,37 @@ export default function AnalyticsScreen() {
 
   useEffect(() => {
     void loadLocalGoalsBackup();
+    // Point 5: Load the exact same Dashboard "Most Used Apps" cache so Analytics Top 5 graph matches Home 100%
+    AsyncStorage.getItem("hadaf_most_used_apps_v4")
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setDashboardCachedApps(parsed);
+        }
+      })
+      .catch(() => {});
+
+    // Point 8: Peak Usage Time — longest continuous social media usage window, updated ONLY once per day
+    const todayKey = new Date().toISOString().slice(0, 10);
+    AsyncStorage.getItem("@hadaf/daily_peak_usage_v1")
+      .then(async (raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.day === todayKey && parsed?.label) {
+            setDailyPeakWindow(parsed.label);
+            return;
+          }
+        }
+        const computed = await getPeakSocialUsageWindow();
+        if (computed?.label) {
+          setDailyPeakWindow(computed.label);
+          await AsyncStorage.setItem(
+            "@hadaf/daily_peak_usage_v1",
+            JSON.stringify({ day: todayKey, label: computed.label, durationMinutes: computed.durationMinutes })
+          );
+        }
+      })
+      .catch(() => {});
   }, [loadLocalGoalsBackup]);
 
   // Merge server goals + locally cached goals (so completed & forfeited goals update on Analytics immediately!)
@@ -1530,14 +1565,27 @@ export default function AnalyticsScreen() {
 
   const hasChartData = chartData.some(v => v > 0);
 
-  const { peakTime, dailyAvg, topApp } = useMemo(
+  const { peakTime: fallbackPeakTime, dailyAvg, topApp } = useMemo(
     () => computeKpis(entries, summary),
     [entries, summary],
   );
+  const peakTime = dailyPeakWindow || fallbackPeakTime;
+
+  // Point 5: Prioritize Dashboard's exact Most Used Apps data for Top 5 graph so numbers match Home 100%
+  const mergedWeeklyForTop5 = useMemo(() => {
+    if (dashboardCachedApps.length > 0) {
+      return dashboardCachedApps.map((a) => ({
+        appName: a.appName,
+        category: a.category,
+        totalMinutes: Math.max(Number(a.totalMinutes) || 0, Number(a.dailyMinutes) || 0),
+      }));
+    }
+    return nativeWeeklyApps;
+  }, [dashboardCachedApps, nativeWeeklyApps]);
 
   const top5AppsForRange = useMemo(
-    () => buildTop5AppsForRange(entries, summary, nativeWeeklyApps, nativeMonthlyApps, activeRange),
-    [entries, summary, nativeWeeklyApps, nativeMonthlyApps, activeRange]
+    () => buildTop5AppsForRange(entries, summary, mergedWeeklyForTop5, nativeMonthlyApps.length > 0 ? nativeMonthlyApps : mergedWeeklyForTop5, activeRange),
+    [entries, summary, mergedWeeklyForTop5, nativeMonthlyApps, activeRange]
   );
 
   return (

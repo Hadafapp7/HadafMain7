@@ -66,6 +66,7 @@ import {
 import {
   KNOWN_APPS,
   getDeviceUsageStats,
+  getInstalledDeviceApps,
   getPermissionStatus,
   hasUsagePermission,
   openAccessibilitySettings,
@@ -210,6 +211,288 @@ function TimerRing({
   );
 }
 
+// ── Custom Duration Popup Scroller (Hours & Mins + Weekly Most-Used Suggestions) ─
+const FOCUS_SCROLL_HRS  = ["0", "1", "2", "3", "4", "5", "6"];
+const FOCUS_SCROLL_MINS = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
+const FOCUS_WHEEL_H     = 44;
+
+function FocusDrumCol({
+  items,
+  selected,
+  onSelect,
+  width = 64,
+}: {
+  items: string[];
+  selected: string;
+  onSelect: (v: string) => void;
+  width?: number;
+}) {
+  const scrollRef = useRef<ScrollView>(null);
+  const lastIdxRef = useRef<number>(-1);
+
+  useEffect(() => {
+    const idx = items.indexOf(selected);
+    if (idx >= 0) {
+      lastIdxRef.current = idx;
+      setTimeout(() => scrollRef.current?.scrollTo({ y: idx * FOCUS_WHEEL_H, animated: false }), 60);
+    }
+  }, [selected, items]);
+
+  const handleScroll = useCallback(
+    (e: any) => {
+      const y = e.nativeEvent.contentOffset.y;
+      const idx = Math.max(0, Math.min(items.length - 1, Math.round(y / FOCUS_WHEEL_H)));
+      if (idx !== lastIdxRef.current) {
+        lastIdxRef.current = idx;
+        Haptics.selectionAsync();
+        onSelect(items[idx]);
+      }
+    },
+    [items, onSelect]
+  );
+
+  return (
+    <View style={{ width, height: FOCUS_WHEEL_H * 3, overflow: "hidden" }}>
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          top: FOCUS_WHEEL_H,
+          left: 4,
+          right: 4,
+          height: FOCUS_WHEEL_H,
+          backgroundColor: "rgba(0,0,0,0.06)",
+          borderTopWidth: 1.5,
+          borderBottomWidth: 1.5,
+          borderColor: "rgba(0,0,0,0.18)",
+          borderRadius: 10,
+        }}
+      />
+      <ScrollView
+        ref={scrollRef}
+        nestedScrollEnabled
+        snapToInterval={FOCUS_WHEEL_H}
+        snapToAlignment="start"
+        decelerationRate="fast"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingVertical: FOCUS_WHEEL_H }}
+        onScroll={handleScroll}
+        onMomentumScrollEnd={handleScroll}
+        onScrollEndDrag={handleScroll}
+        scrollEventThrottle={16}
+      >
+        {items.map((item, i) => {
+          const isSel = item === selected;
+          return (
+            <TouchableOpacity
+              key={item}
+              style={{ height: FOCUS_WHEEL_H, alignItems: "center", justifyContent: "center" }}
+              onPress={() => {
+                lastIdxRef.current = i;
+                scrollRef.current?.scrollTo({ y: i * FOCUS_WHEEL_H, animated: true });
+                Haptics.selectionAsync();
+                onSelect(item);
+              }}
+              activeOpacity={0.7}
+            >
+              <Text
+                style={{
+                  fontSize: isSel ? 22 : 15,
+                  fontFamily: isSel ? "Inter_700Bold" : "Inter_500Medium",
+                  color: isSel ? "#000" : "#9ca3af",
+                }}
+              >
+                {item}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
+function CustomDurationScrollerModal({
+  visible,
+  initialMinutes,
+  suggestions,
+  hasWeeklyHistory,
+  onConfirm,
+  onClose,
+}: {
+  visible: boolean;
+  initialMinutes: number;
+  suggestions: { minutes: number; count: number }[];
+  hasWeeklyHistory: boolean;
+  onConfirm: (totalMinutes: number) => void;
+  onClose: () => void;
+}) {
+  const [hrs, setHrs] = useState("0");
+  const [mins, setMins] = useState("25");
+
+  useEffect(() => {
+    if (visible) {
+      const h = Math.min(6, Math.floor(initialMinutes / 60));
+      const m = Math.max(h === 0 ? 1 : 0, initialMinutes % 60);
+      setHrs(String(h));
+      setMins(String(m).padStart(2, "0"));
+    }
+  }, [visible, initialMinutes]);
+
+  const totalMins = Math.max(1, parseInt(hrs, 10) * 60 + parseInt(mins, 10));
+
+  const formatChipLabel = (m: number) => {
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h > 0 && rem > 0) return `${h}h ${rem}m`;
+    if (h > 0) return `${h}h`;
+    return `${m}m`;
+  };
+
+  if (!visible) return null;
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <TouchableOpacity
+        style={{
+          flex: 1,
+          backgroundColor: "rgba(0,0,0,0.55)",
+          justifyContent: "center",
+          alignItems: "center",
+          paddingHorizontal: 20,
+        }}
+        activeOpacity={1}
+        onPress={onClose}
+      >
+        <View
+          style={{
+            width: "100%",
+            backgroundColor: "#ffffff",
+            borderRadius: 28,
+            padding: 24,
+            gap: 16,
+          }}
+          onStartShouldSetResponder={() => true}
+          onTouchEnd={(e) => e.stopPropagation()}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <View>
+              <Text style={{ fontSize: 18, fontFamily: "Inter_700Bold", color: "#000" }}>
+                Custom Duration
+              </Text>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_500Medium", color: "#71717a", marginTop: 2 }}>
+                Scroll to pick hours & minutes
+              </Text>
+            </View>
+            <TouchableOpacity onPress={onClose} hitSlop={12}>
+              <MaterialIcons name="close" size={22} color="#71717a" />
+            </TouchableOpacity>
+          </View>
+
+          {/* Hours & Minutes Scrollable Wheel */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: "#f4f4f5",
+              borderRadius: 20,
+              paddingVertical: 10,
+              paddingHorizontal: 16,
+              gap: 8,
+            }}
+          >
+            <FocusDrumCol items={FOCUS_SCROLL_HRS} selected={hrs} onSelect={setHrs} width={60} />
+            <Text style={{ fontSize: 14, fontFamily: "Inter_700Bold", color: "#52525b" }}>hr</Text>
+            <View style={{ width: 10 }} />
+            <FocusDrumCol items={FOCUS_SCROLL_MINS} selected={mins} onSelect={setMins} width={64} />
+            <Text style={{ fontSize: 14, fontFamily: "Inter_700Bold", color: "#52525b" }}>min</Text>
+          </View>
+
+          {/* Smart Suggestions below the time scroller */}
+          {suggestions.length > 0 && (
+            <View style={{ gap: 8 }}>
+              <Text style={{ fontSize: 10, fontFamily: "Inter_700Bold", color: "#71717a", letterSpacing: 1.4 }}>
+                {hasWeeklyHistory ? "YOUR MOST USED THIS WEEK" : "SUGGESTED FOR YOU"}
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {suggestions.map((s) => {
+                  const isActive = totalMins === s.minutes;
+                  return (
+                    <TouchableOpacity
+                      key={s.minutes}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        paddingHorizontal: 13,
+                        paddingVertical: 8,
+                        borderRadius: 999,
+                        backgroundColor: isActive ? "#000000" : "#f4f4f5",
+                        borderWidth: 1,
+                        borderColor: isActive ? "#000000" : "#e4e4e7",
+                      }}
+                      activeOpacity={0.8}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        const h = Math.min(6, Math.floor(s.minutes / 60));
+                        const m = s.minutes % 60;
+                        setHrs(String(h));
+                        setMins(String(m).padStart(2, "0"));
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontFamily: "Inter_700Bold",
+                          color: isActive ? "#ffffff" : "#111827",
+                        }}
+                      >
+                        {formatChipLabel(s.minutes)}
+                      </Text>
+                      {s.count > 0 && (
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            fontFamily: "Inter_600SemiBold",
+                            color: isActive ? "rgba(255,255,255,0.75)" : "#71717a",
+                          }}
+                        >
+                          · {s.count}×
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          <TouchableOpacity
+            style={{
+              backgroundColor: "#000000",
+              borderRadius: 999,
+              height: 50,
+              alignItems: "center",
+              justifyContent: "center",
+              marginTop: 4,
+            }}
+            activeOpacity={0.85}
+            onPress={() => {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              onConfirm(totalMins);
+            }}
+          >
+            <Text style={{ color: "#ffffff", fontSize: 13, fontFamily: "Inter_700Bold", letterSpacing: 1 }}>
+              SET {formatChipLabel(totalMins).toUpperCase()} DURATION
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </TouchableOpacity>
+    </Modal>
+  );
+}
+
 // ── App picker modal ───────────────────────────────────────────────────────────
 function AppPickerModal({
   visible, blockedApps, availableApps, onToggle, onClose,
@@ -231,7 +514,7 @@ function AppPickerModal({
           </TouchableOpacity>
         </View>
         <Text style={[styles.modalSub, { color: colors.outline }]}>
-          Sorted by your actual Most Used Apps on this device
+          Top 7 installed apps on your phone ranked by screen time
         </Text>
         <ScrollView scrollEventThrottle={16} decelerationRate="normal"  style={{ marginTop: 12 }} showsVerticalScrollIndicator={false}>
           {availableApps.map((app, i) => {
@@ -625,15 +908,38 @@ export default function FocusScreen() {
   const [deviceUsedApps, setDeviceUsedApps] = useState<AppEntry[]>([]);
   const [deviceAppsLoaded, setDeviceAppsLoaded] = useState(false);
 
-  // Load real Most Used Apps from the phone (Digital Wellbeing / UsageStats + Home screen cache)
+  // Point 9: Load ONLY actually installed apps on this phone, ranked by screen time, capped at top 7!
   const loadDeviceMostUsedApps = useCallback(async () => {
     const map = new Map<string, AppEntry>();
+    let installedList: { appName: string; packageName: string; category: string }[] = [];
+
+    try {
+      if (Platform.OS !== "web") {
+        installedList = await getInstalledDeviceApps();
+      }
+    } catch {}
+
+    const installedByPkg = new Map<string, { appName: string; packageName: string; category: string }>();
+    const installedByName = new Map<string, { appName: string; packageName: string; category: string }>();
+    for (const inst of installedList) {
+      installedByPkg.set(inst.packageName.toLowerCase(), inst);
+      installedByName.set(inst.appName.toLowerCase(), inst);
+    }
+    const isActuallyInstalled = (pkg?: string, name?: string): boolean => {
+      if (installedList.length === 0) return true; // non-Android fallback
+      if (pkg && installedByPkg.has(pkg.toLowerCase())) return true;
+      if (name && installedByName.has(name.toLowerCase())) return true;
+      return false;
+    };
+
     try {
       if (Platform.OS !== "web" && hasUsagePermission()) {
-        const daily = await getDeviceUsageStats(1);
-        const weekly = await getDeviceUsageStats(7);
+        const [daily, weekly] = await Promise.all([
+          getDeviceUsageStats(1),
+          getDeviceUsageStats(7),
+        ]);
         for (const d of daily) {
-          if (!d.appName) continue;
+          if (!d.appName || !isActuallyInstalled(d.packageName, d.appName)) continue;
           map.set(d.appName, {
             name: d.appName,
             icon: iconForApp(d.appName, d.category),
@@ -643,13 +949,13 @@ export default function FocusScreen() {
           });
         }
         for (const w of weekly) {
-          if (!w.appName || map.has(w.appName)) continue;
+          if (!w.appName || map.has(w.appName) || !isActuallyInstalled(w.packageName, w.appName)) continue;
           map.set(w.appName, {
             name: w.appName,
             icon: iconForApp(w.appName, w.category),
             category: w.category || "App",
             packageName: w.packageName,
-            dailyMinutes: 0,
+            dailyMinutes: Math.max(0, Math.round(w.totalMinutes / 7)),
           });
         }
       }
@@ -657,12 +963,14 @@ export default function FocusScreen() {
 
     if (map.size === 0) {
       try {
-        const cached = await AsyncStorage.getItem("hadaf_most_used_apps_v3");
+        const cached =
+          (await AsyncStorage.getItem("hadaf_most_used_apps_v4")) ||
+          (await AsyncStorage.getItem("hadaf_most_used_apps_v3"));
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed)) {
             for (const item of parsed) {
-              if (!item?.appName) continue;
+              if (!item?.appName || !isActuallyInstalled(item.packageName, item.appName)) continue;
               map.set(item.appName, {
                 name: item.appName,
                 icon: iconForApp(item.appName, item.category),
@@ -676,9 +984,30 @@ export default function FocusScreen() {
       } catch {}
     }
 
-    const list = Array.from(map.values()).sort(
-      (a, b) => (b.dailyMinutes ?? 0) - (a.dailyMinutes ?? 0)
-    );
+    // Fill up to 7 apps using ONLY actually-installed apps (prioritizing Social/Games/Browser/Entertainment)
+    if (installedList.length > 0 && map.size < 7) {
+      const priorityInstalled = [...installedList].sort((a, b) => {
+        const aPrio = isSocialOrGameApp(a.appName, a.category, a.packageName) ? 1 : 0;
+        const bPrio = isSocialOrGameApp(b.appName, b.category, b.packageName) ? 1 : 0;
+        return bPrio - aPrio;
+      });
+      for (const inst of priorityInstalled) {
+        if (map.size >= 7) break;
+        if (!map.has(inst.appName)) {
+          map.set(inst.appName, {
+            name: inst.appName,
+            icon: iconForApp(inst.appName, inst.category),
+            category: inst.category || "App",
+            packageName: inst.packageName,
+            dailyMinutes: 0,
+          });
+        }
+      }
+    }
+
+    const list = Array.from(map.values())
+      .sort((a, b) => (b.dailyMinutes ?? 0) - (a.dailyMinutes ?? 0))
+      .slice(0, 7);
     setDeviceUsedApps(list);
     setDeviceAppsLoaded(true);
   }, []);
@@ -687,19 +1016,57 @@ export default function FocusScreen() {
     void loadDeviceMostUsedApps();
   }, [loadDeviceMostUsedApps]);
 
-  // Build available apps pool: device's actual Most Used Apps first, then remaining known apps
+  // Point 9: Strictly top 7 installed apps ranked by screen time (never appending uninstalled hardcoded apps!)
   const availableApps = React.useMemo<AppEntry[]>(() => {
-    const byName = new Map<string, AppEntry>();
-    for (const d of deviceUsedApps) {
-      byName.set(d.name, d);
+    if (deviceUsedApps.length > 0) {
+      return deviceUsedApps.slice(0, 7);
     }
-    for (const a of ALL_APPS) {
-      if (!byName.has(a.name)) {
-        byName.set(a.name, a);
+    return ALL_APPS.slice(0, 7);
+  }, [deviceUsedApps]);
+
+  // Point 12: Weekly most-used duration suggestions (randomized for new users, updated weekly by actual usage frequency)
+  const [randomFallbackDurations, setRandomFallbackDurations] = useState<number[]>([15, 25, 45]);
+  useEffect(() => {
+    const weekNum = Math.floor(Date.now() / (7 * 86_400_000));
+    const key = "@hadaf/focus_weekly_random_suggestions_v1";
+    AsyncStorage.getItem(key)
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.week === weekNum && Array.isArray(parsed.values) && parsed.values.length > 0) {
+            setRandomFallbackDurations(parsed.values);
+            return;
+          }
+        }
+        const pool = [5, 10, 15, 20, 25, 30, 40, 45, 50, 60];
+        const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 3).sort((a, b) => a - b);
+        setRandomFallbackDurations(shuffled);
+        AsyncStorage.setItem(key, JSON.stringify({ week: weekNum, values: shuffled })).catch(() => {});
+      })
+      .catch(() => {});
+  }, []);
+
+  const { durationSuggestions, hasWeeklyDurationHistory } = React.useMemo(() => {
+    const weekAgoMs = Date.now() - 7 * 86_400_000;
+    const freq = new Map<number, number>();
+    for (const s of allSessions) {
+      const ts = new Date(s.startedAt).getTime();
+      if (ts >= weekAgoMs && s.plannedDurationMinutes > 0) {
+        freq.set(s.plannedDurationMinutes, (freq.get(s.plannedDurationMinutes) ?? 0) + 1);
       }
     }
-    return Array.from(byName.values());
-  }, [deviceUsedApps]);
+    if (freq.size > 0) {
+      const sorted = Array.from(freq.entries())
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+        .slice(0, 4)
+        .map(([minutes, count]) => ({ minutes, count }));
+      return { durationSuggestions: sorted, hasWeeklyDurationHistory: true };
+    }
+    return {
+      durationSuggestions: randomFallbackDurations.map((minutes) => ({ minutes, count: 0 })),
+      hasWeeklyDurationHistory: false,
+    };
+  }, [allSessions, randomFallbackDurations]);
 
   // Top 3 suggested apps to block: strictly from the user's Most Used Apps list (never suggesting uninstalled apps like TikTok)
   const top3Suggested = React.useMemo<AppEntry[]>(() => {
@@ -1352,43 +1719,29 @@ export default function FocusScreen() {
                       ]);
                       return;
                     }
-                    setShowCustom((v) => !v);
-                    if (!showCustom) setTimeout(() => customRef.current?.focus(), 80);
+                    setShowCustom(true);
                   }}
                   activeOpacity={0.8}
                 >
                   <Text style={[styles.customRowText, { color: colors.onSurface }]}>
-                    {showCustom ? "CUSTOM DURATION" : "SET CUSTOM DURATION"}
+                    {!DURATION_OPTIONS.some((d) => d.minutes === duration)
+                      ? `CUSTOM DURATION · ${fmtMinutes(duration).toUpperCase()}`
+                      : "SET CUSTOM DURATION"}
                   </Text>
-                  <MaterialIcons name="edit" size={18} color={colors.outline} />
+                  <MaterialIcons name="schedule" size={18} color={colors.outline} />
                 </TouchableOpacity>
 
-                {showCustom && (
-                  <View style={[styles.customInputRow, { backgroundColor: colors.card }]}>
-                    <TextInput
-                      ref={customRef}
-                      style={[styles.customInputField, { color: colors.onSurface, borderColor: colors.surfaceContainerHighest }]}
-                      keyboardType="number-pad"
-                      placeholder="e.g. 20"
-                      placeholderTextColor={colors.outline}
-                      value={customInput}
-                      onFocus={() => setFocusedInput("custom")}
-                      onBlur={() => setFocusedInput((f) => (f === "custom" ? null : f))}
-                      onChangeText={setCustomInput}
-                      maxLength={3}
-                      returnKeyType="done"
-                      onSubmitEditing={handleCustomConfirm}
-                    />
-                    <Text style={[styles.customInputUnit, { color: colors.outline }]}>min</Text>
-                    <TouchableOpacity
-                      style={[styles.customConfirmBtn, { backgroundColor: colors.primary }]}
-                      onPress={handleCustomConfirm}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.customConfirmText}>Set</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
+                <CustomDurationScrollerModal
+                  visible={showCustom}
+                  initialMinutes={duration}
+                  suggestions={durationSuggestions}
+                  hasWeeklyHistory={hasWeeklyDurationHistory}
+                  onConfirm={(mins) => {
+                    setDuration(mins);
+                    setShowCustom(false);
+                  }}
+                  onClose={() => setShowCustom(false)}
+                />
               </View>
 
               {/* Restricted access — shake + red border on error */}

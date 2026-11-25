@@ -8,6 +8,7 @@ export const usersTable = pgTable("users", {
   name: text("name"),
   avatarUrl: text("avatar_url"),
   phone: text("phone"),
+  country: text("country"),
   gender: text("gender"),
   age: text("age"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

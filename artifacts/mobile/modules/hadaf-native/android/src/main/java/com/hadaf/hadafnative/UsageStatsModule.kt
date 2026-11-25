@@ -434,5 +434,191 @@ class UsageStatsModule : Module() {
 
       promise.resolve(result)
     }
+
+    // Point 8: Calculate the longest continuous Social Media usage time window (e.g. "12 AM – 5 AM")
+    AsyncFunction("getPeakSocialUsageWindow") { promise: Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.resolve(null)
+        return@AsyncFunction
+      }
+      try {
+        val usageManager = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val pm = ctx.packageManager
+        val nowMs = System.currentTimeMillis()
+        val startMs = nowMs - 24 * 3600_000L
+
+        fun isSocialPkg(pkg: String): Boolean {
+          val p = pkg.lowercase()
+          if (p.contains("instagram") || p.contains("facebook") || p.contains("twitter") ||
+              p.contains("snapchat") || p.contains("tiktok") || p.contains("musically") ||
+              p.contains("trill") || p.contains("reddit") || p.contains("discord") ||
+              p.contains("whatsapp") || p.contains("telegram") || p.contains("pinterest") ||
+              p.contains("threads") || p.contains("barcelona") || p.contains("linkedin") ||
+              p.contains("youtube") || p.contains("twitch")) return true
+          return try {
+            val ai = pm.getApplicationInfo(pkg, 0)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ai.category == ApplicationInfo.CATEGORY_SOCIAL
+          } catch (_: Exception) {
+            false
+          }
+        }
+
+        val events = usageManager.queryEvents(startMs, nowMs)
+        val event = UsageEvents.Event()
+        val activeStart = mutableMapOf<String, Long>()
+        val intervals = mutableListOf<Pair<Long, Long>>()
+
+        while (events != null && events.hasNextEvent()) {
+          events.getNextEvent(event)
+          val evType = event.eventType
+          val ts = event.timeStamp
+          val pkg = event.packageName ?: continue
+
+          if (evType == UsageEvents.Event.SCREEN_NON_INTERACTIVE || evType == UsageEvents.Event.DEVICE_SHUTDOWN) {
+            for ((_, st) in activeStart) {
+              if (ts > st) intervals.add(Pair(st, ts))
+            }
+            activeStart.clear()
+            continue
+          }
+
+          if (isSocialPkg(pkg)) {
+            if (evType == UsageEvents.Event.ACTIVITY_RESUMED) {
+              if (!activeStart.containsKey(pkg)) activeStart[pkg] = ts
+            } else if (evType == UsageEvents.Event.ACTIVITY_PAUSED) {
+              val st = activeStart.remove(pkg)
+              if (st != null && ts > st) {
+                intervals.add(Pair(st, ts))
+              }
+            }
+          }
+        }
+        for ((_, st) in activeStart) {
+          if (nowMs > st) intervals.add(Pair(st, nowMs))
+        }
+
+        if (intervals.isEmpty()) {
+          promise.resolve(null)
+          return@AsyncFunction
+        }
+
+        // Merge intervals separated by <= 25 minutes into continuous usage windows
+        intervals.sortBy { it.first }
+        val merged = mutableListOf<Pair<Long, Long>>()
+        var curStart = intervals[0].first
+        var curEnd = intervals[0].second
+        val gapToleranceMs = 25 * 60_000L
+
+        for (i in 1 until intervals.size) {
+          val next = intervals[i]
+          if (next.first <= curEnd + gapToleranceMs) {
+            curEnd = maxOf(curEnd, next.second)
+          } else {
+            merged.add(Pair(curStart, curEnd))
+            curStart = next.first
+            curEnd = next.second
+          }
+        }
+        merged.add(Pair(curStart, curEnd))
+
+        // Pick the longest continuous window
+        val longest = merged.maxByOrNull { it.second - it.first }
+        if (longest == null) {
+          promise.resolve(null)
+          return@AsyncFunction
+        }
+
+        fun formatHour(ts: Long, roundUp: Boolean): String {
+          val cal = Calendar.getInstance().apply { timeInMillis = ts }
+          var h = cal.get(Calendar.HOUR_OF_DAY)
+          if (roundUp && cal.get(Calendar.MINUTE) >= 15) {
+            h = (h + 1) % 24
+          }
+          val period = if (h >= 12) "PM" else "AM"
+          val h12 = if (h % 12 == 0) 12 else h % 12
+          return "$h12 $period"
+        }
+
+        val startLabel = formatHour(longest.first, false)
+        var endLabel = formatHour(longest.second, true)
+        if (startLabel == endLabel) {
+          val cal = Calendar.getInstance().apply { timeInMillis = longest.first }
+          val nextH = (cal.get(Calendar.HOUR_OF_DAY) + 1) % 24
+          val p = if (nextH >= 12) "PM" else "AM"
+          val h12 = if (nextH % 12 == 0) 12 else nextH % 12
+          endLabel = "$h12 $p"
+        }
+
+        promise.resolve(
+          mapOf(
+            "label" to "$startLabel–$endLabel",
+            "durationMinutes" to ((longest.second - longest.first) / 60_000L).toInt().coerceAtLeast(1)
+          )
+        )
+      } catch (_: Exception) {
+        promise.resolve(null)
+      }
+    }
+
+    // Point 9: Return ONLY apps that are actually installed & launchable on this device
+    AsyncFunction("getInstalledApps") { promise: Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.resolve(emptyList<Map<String, Any>>())
+        return@AsyncFunction
+      }
+      try {
+        val pm = ctx.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+          addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = pm.queryIntentActivities(mainIntent, 0)
+        val seen = HashSet<String>()
+        val list = mutableListOf<Map<String, Any>>()
+
+        for (ri in resolveInfos) {
+          val pkg = ri.activityInfo?.packageName ?: continue
+          if (pkg == ctx.packageName || !seen.add(pkg)) continue
+          val lowerPkg = pkg.lowercase()
+          if (lowerPkg.contains("launcher") || lowerPkg.contains("systemui") ||
+              lowerPkg.contains("settings") || lowerPkg.contains("dialer") ||
+              lowerPkg.contains("incallui") || lowerPkg.contains("contacts") ||
+              lowerPkg.contains("camera") || lowerPkg.contains("gallery") ||
+              lowerPkg.contains("clock") || lowerPkg.contains("calendar") ||
+              lowerPkg.contains("calculator")) continue
+
+          val label = try {
+            ri.loadLabel(pm).toString()
+          } catch (_: Exception) {
+            pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+          }
+
+          val ai = ri.activityInfo?.applicationInfo
+          val osCat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ai != null) ai.category else -1
+          val category = when {
+            lowerPkg.contains("chrome") || lowerPkg.contains("brave") || lowerPkg.contains("firefox") || lowerPkg.contains("browser") -> "Browser"
+            osCat == ApplicationInfo.CATEGORY_GAME || lowerPkg.contains("game") || lowerPkg.contains("pubg") || lowerPkg.contains("bgmi") -> "Games"
+            osCat == ApplicationInfo.CATEGORY_SOCIAL || lowerPkg.contains("instagram") || lowerPkg.contains("facebook") ||
+              lowerPkg.contains("whatsapp") || lowerPkg.contains("snapchat") || lowerPkg.contains("twitter") ||
+              lowerPkg.contains("reddit") || lowerPkg.contains("discord") || lowerPkg.contains("youtube") ||
+              lowerPkg.contains("telegram") || lowerPkg.contains("threads") || lowerPkg.contains("linkedin") -> "Social"
+            lowerPkg.contains("netflix") || lowerPkg.contains("spotify") || lowerPkg.contains("hotstar") || lowerPkg.contains("prime") -> "Entertainment"
+            else -> "App"
+          }
+
+          list.add(
+            mapOf(
+              "appName" to label,
+              "packageName" to pkg,
+              "category" to category
+            )
+          )
+        }
+        promise.resolve(list)
+      } catch (_: Exception) {
+        promise.resolve(emptyList<Map<String, Any>>())
+      }
+    }
   }
 }

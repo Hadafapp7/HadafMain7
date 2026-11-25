@@ -332,6 +332,39 @@ export function requestPhoneNumberHint(): void {
   }
 }
 
+export interface InstalledAppInfo {
+  appName: string;
+  packageName: string;
+  category: string;
+}
+
+export async function getInstalledDeviceApps(): Promise<InstalledAppInfo[]> {
+  if (!isAndroid || !UsageStatsNative || typeof UsageStatsNative.getInstalledApps !== "function") {
+    return [];
+  }
+  try {
+    const res = await UsageStatsNative.getInstalledApps();
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getPeakSocialUsageWindow(): Promise<{ label: string; durationMinutes: number } | null> {
+  if (!isAndroid || !UsageStatsNative || typeof UsageStatsNative.getPeakSocialUsageWindow !== "function") {
+    return null;
+  }
+  try {
+    const res = await UsageStatsNative.getPeakSocialUsageWindow();
+    if (res && typeof res.label === "string") {
+      return { label: res.label, durationMinutes: Number(res.durationMinutes) || 0 };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function isNativeNetworkConnected(): boolean | null {
   if (!isNative || !AppBlockerNative || typeof AppBlockerNative.isNetworkConnected !== "function") {
     return null;

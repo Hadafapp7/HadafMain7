@@ -40,23 +40,28 @@ interface PlanUser {
   trialStartedAt: Date;
   subscriptionTier: string;
   subscriptionExpiresAt: Date | null;
+  country?: string | null;
 }
 
 export function resolveRegionalPricing(opts?: {
+  userCountry?: string | null;
   countryHeader?: string | null;
   timezoneHeader?: string | null;
   acceptLanguage?: string | null;
 }): RegionalPricing {
-  const cc = (opts?.countryHeader ?? "").trim().toUpperCase();
+  const userCc = (opts?.userCountry ?? "").trim().toUpperCase();
+  const cc = userCc || (opts?.countryHeader ?? "").trim().toUpperCase();
   const tz = (opts?.timezoneHeader ?? "").trim().toLowerCase();
   const lang = (opts?.acceptLanguage ?? "").trim().toLowerCase();
 
-  const isIndia =
-    cc === "IN" ||
-    tz === "asia/kolkata" ||
-    tz === "asia/calcutta" ||
-    lang.includes("-in") ||
-    lang.includes("_in");
+  // If the user explicitly selected a country during signup/profile, honor it strictly!
+  const isIndia = userCc
+    ? userCc === "IN" || userCc === "INDIA"
+    : cc === "IN" ||
+      tz === "asia/kolkata" ||
+      tz === "asia/calcutta" ||
+      lang.includes("-in") ||
+      lang.includes("_in");
 
   if (isIndia) {
     return {
@@ -88,7 +93,10 @@ export function computePlan(
   const trialMsLeft = trialEnds.getTime() - now.getTime();
   const trialDaysLeft = Math.max(0, Math.ceil(trialMsLeft / 86_400_000));
   const plan: PlanKind = proActive ? "pro" : trialMsLeft > 0 ? "trial" : "limited";
-  const pricing = resolveRegionalPricing(regionHints);
+  const pricing = resolveRegionalPricing({
+    userCountry: user.country,
+    ...regionHints,
+  });
 
   return {
     plan,
@@ -119,13 +127,14 @@ export async function getUserPlan(
       trialStartedAt: usersTable.trialStartedAt,
       subscriptionTier: usersTable.subscriptionTier,
       subscriptionExpiresAt: usersTable.subscriptionExpiresAt,
+      country: usersTable.country,
     })
     .from(usersTable)
     .where(eq(usersTable.id, userId));
 
   if (!u) {
     return computePlan(
-      { trialStartedAt: new Date(), subscriptionTier: "free", subscriptionExpiresAt: null },
+      { trialStartedAt: new Date(), subscriptionTier: "free", subscriptionExpiresAt: null, country: null },
       new Date(),
       regionHints,
     );

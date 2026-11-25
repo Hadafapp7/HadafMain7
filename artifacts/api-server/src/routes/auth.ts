@@ -1,24 +1,81 @@
 import { randomInt } from "crypto";
 import { Router, type IRouter } from "express";
+import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
+import { db, usersTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 
 const router: IRouter = Router();
+
+let snsClient: SNSClient | null = null;
+function getSnsClient(): SNSClient | null {
+  if (snsClient) return snsClient;
+  const region = process.env.AWS_SNS_REGION || process.env.AWS_REGION || "us-east-1";
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!accessKeyId || !secretAccessKey) return null;
+  snsClient = new SNSClient({
+    region,
+    credentials: { accessKeyId, secretAccessKey },
+  });
+  return snsClient;
+}
+
+/**
+ * Sends a real transactional SMS via AWS SNS with Sender ID "HADAFAPP"
+ * and formatted message "[HADAF-APP] Your Hadaf verification OTP is XXXXXX...".
+ */
+async function sendOtpSms(e164Phone: string, code: string, country?: string): Promise<boolean> {
+  const client = getSnsClient();
+  if (!client) {
+    console.warn("[Auth SMS] AWS credentials not configured; skipping SNS SMS.");
+    return false;
+  }
+
+  const senderId = (process.env.AWS_SNS_SENDER_ID || "HADAFAPP").replace(/[^A-Za-z0-9]/g, "").slice(0, 11);
+  const message = `[HADAF-APP] Your Hadaf verification OTP is ${code}. Valid for 5 minutes. Do not share this code with anyone.`;
+
+  const attrs: Record<string, { DataType: string; StringValue: string }> = {
+    "AWS.SNS.SMS.SenderID": { DataType: "String", StringValue: senderId },
+    "AWS.SNS.SMS.SMSType": { DataType: "String", StringValue: "Transactional" },
+  };
+  if (process.env.AWS_SNS_ENTITY_ID) {
+    attrs["AWS.MM.SMS.EntityId"] = { DataType: "String", StringValue: process.env.AWS_SNS_ENTITY_ID };
+  }
+  if (process.env.AWS_SNS_TEMPLATE_ID) {
+    attrs["AWS.MM.SMS.TemplateId"] = { DataType: "String", StringValue: process.env.AWS_SNS_TEMPLATE_ID };
+  }
+
+  try {
+    const resp = await client.send(
+      new PublishCommand({
+        PhoneNumber: e164Phone,
+        Message: message,
+        MessageAttributes: attrs,
+      })
+    );
+    console.log(`[Auth SMS] Sent OTP SMS via AWS SNS to ${e164Phone} (country=${country || "auto"}, messageId=${resp.MessageId})`);
+    return true;
+  } catch (err: any) {
+    console.warn(`[Auth SMS] AWS SNS SMS delivery failed for ${e164Phone}:`, err?.message ?? err);
+    return false;
+  }
+}
 
 // ───────────── Phone one-time codes (a fresh random code for every sign-in) ─────────────
 const OTP_TTL_MS = 5 * 60_000;
 const OTP_RESEND_MS = 5_000;
 const OTP_MAX_ATTEMPTS = 5;
-const otpStore = new Map<string, { code: string; expires: number; createdAt: number; attempts: number }>();
+const otpStore = new Map<string, { code: string; expires: number; createdAt: number; attempts: number; country?: string }>();
 
 /**
- * While there is no SMS provider connected, the code is returned in the API response so the
- * app can autofill it and deliver a local OTP notification (and it is printed in the server log).
- * Set OTP_RETURN_IN_RESPONSE=false once real SMS delivery is plugged in below.
+ * Returns devOtp as autofill fallback unless OTP_RETURN_IN_RESPONSE=false.
  */
 const exposeOtpInResponse = (): boolean =>
   process.env.OTP_RETURN_IN_RESPONSE !== "false";
 
 router.post("/auth/phone-otp/request", async (req, res) => {
   const raw = req.body?.phone;
+  const country = typeof req.body?.country === "string" ? req.body.country.trim().toUpperCase() : undefined;
   const digits = typeof raw === "string" ? raw.replace(/\D/g, "") : "";
   if (digits.length < 8) {
     res.status(400).json({ error: "Please enter a valid phone number." });
@@ -32,12 +89,17 @@ router.post("/auth/phone-otp/request", async (req, res) => {
   }
 
   const code = String(randomInt(100000, 1000000));
-  otpStore.set(digits, { code, expires: Date.now() + OTP_TTL_MS, createdAt: Date.now(), attempts: 0 });
+  otpStore.set(digits, { code, expires: Date.now() + OTP_TTL_MS, createdAt: Date.now(), attempts: 0, country });
   console.log(`[Auth] One-time code for +${digits}: ${code} (valid 5 minutes)`);
 
-  // TODO: deliver `code` by SMS here (e.g. AWS SNS / Twilio) before turning off devOtp.
+  // Attempt real SMS delivery via AWS SNS (appears in user's SMS inbox under HADAFAPP / HADAF-APP)
+  const smsDelivered = await sendOtpSms(`+${digits}`, code, country);
 
-  res.json({ sent: true, ...(exposeOtpInResponse() ? { devOtp: code } : {}) });
+  res.json({
+    sent: true,
+    smsDelivered,
+    ...(exposeOtpInResponse() ? { devOtp: code } : {}),
+  });
 });
 
 router.post("/auth/phone-login", async (req, res) => {
@@ -137,10 +199,21 @@ router.post("/auth/phone-login", async (req, res) => {
     }
 
     console.log(`[Auth] Issued sign-in ticket for phone +${cleanPhone}:`, tokenData.id);
+    const reqCountry =
+      (typeof req.body?.country === "string" ? req.body.country.trim().toUpperCase() : "") ||
+      entry.country ||
+      (cleanPhone.startsWith("91") ? "IN" : "");
+    if (reqCountry && user?.id) {
+      db.update(usersTable)
+        .set({ country: reqCountry })
+        .where(eq(usersTable.id, user.id))
+        .catch(() => {});
+    }
     res.json({
       success: true,
       ticket: tokenData.token,
       phone: `+${cleanPhone}`,
+      country: reqCountry || null,
     });
   } catch (err: any) {
     console.error("[Auth] Phone login exception:", err);

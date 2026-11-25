@@ -185,7 +185,7 @@ export default function SubscriptionScreen() {
   const ctaPrice =
     activePeriod === "annual"
       ? `${annual?.priceString ?? ""}/YR`
-      : `${monthly?.priceString ?? sub.priceLabel}/MO`;
+      : `${sub.priceLabel}/MO`;
 
   const onUpgrade = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -262,7 +262,7 @@ export default function SubscriptionScreen() {
                   setSelected("monthly");
                 }}
                 title="Monthly"
-                price={monthly?.priceString ?? sub.priceLabel}
+                price={sub.priceLabel}
                 period=" / mo"
                 caption={sub.isIndia ? "India plan · ₹299 billed monthly" : "Global plan · $10 billed monthly"}
                 badge={sub.isIndia ? "INDIA" : undefined}

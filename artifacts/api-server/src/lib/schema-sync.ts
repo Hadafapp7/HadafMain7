@@ -25,6 +25,7 @@ const STATEMENTS: string[] = [
   `ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS forfeit_reason text`,
   `ALTER TABLE focus_sessions ADD COLUMN IF NOT EXISTS forfeit_roast text`,
   // users
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS country text`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at timestamptz`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS current_streak integer NOT NULL DEFAULT 0`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS best_streak integer NOT NULL DEFAULT 0`,

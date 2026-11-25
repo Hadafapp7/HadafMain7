@@ -1,0 +1,118 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { Platform } from "react-native";
+
+import { showNativeNotification } from "../modules/hadaf-native/src";
+import { localDayKey } from "./usageStats";
+
+let Notifications: any = null;
+try {
+  Notifications = require("expo-notifications");
+} catch {}
+
+const ALERT_STATE_KEY = "@hadaf/target_alerts_sent_v1";
+
+interface AlertState {
+  day: string;
+  screenTimeAlerted: boolean;
+  doomScoreAlerted: boolean;
+}
+
+function fmtMins(mins: number): string {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
+}
+
+async function fireAlertNotification(title: string, body: string): Promise<void> {
+  if (Platform.OS === "web") return;
+  try {
+    const enabled = await AsyncStorage.getItem("local_notifications_enabled");
+    if (enabled === "false") return;
+  } catch {}
+
+  try {
+    showNativeNotification(title, body, false, 0);
+  } catch {}
+
+  if (Notifications && typeof Notifications.scheduleNotificationAsync === "function") {
+    try {
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title,
+          body,
+          sound: true,
+          priority: "max",
+        },
+        trigger: null,
+      });
+    } catch {}
+  }
+}
+
+/**
+ * Checks if today's Screen Time exceeded the user's daily target OR DoomScore exceeded
+ * the user's target DoomScore, and fires a high-priority alert notification (at most once per day per threshold).
+ */
+export async function checkAndNotifyTargetAlerts(params: {
+  totalScreenMinutes: number;
+  targetDailyMinutes: number;
+  doomScore: number;
+  targetDoomScore: number | null;
+}): Promise<void> {
+  if (Platform.OS === "web") return;
+  const { totalScreenMinutes, targetDailyMinutes, doomScore, targetDoomScore } = params;
+  const today = localDayKey(new Date());
+
+  let state: AlertState = {
+    day: today,
+    screenTimeAlerted: false,
+    doomScoreAlerted: false,
+  };
+
+  try {
+    const raw = await AsyncStorage.getItem(ALERT_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AlertState;
+      if (parsed && parsed.day === today) {
+        state = parsed;
+      }
+    }
+  } catch {}
+
+  let changed = false;
+
+  if (
+    targetDailyMinutes > 0 &&
+    totalScreenMinutes > targetDailyMinutes &&
+    !state.screenTimeAlerted
+  ) {
+    state.screenTimeAlerted = true;
+    changed = true;
+    await fireAlertNotification(
+      "⚠️ Screen Time Target Exceeded",
+      `You've spent ${fmtMins(totalScreenMinutes)} on social/gaming apps today — past your ${fmtMins(targetDailyMinutes)} daily limit. Lock in a Focus Session!`
+    );
+  }
+
+  if (
+    targetDoomScore !== null &&
+    targetDoomScore > 0 &&
+    doomScore > targetDoomScore &&
+    !state.doomScoreAlerted
+  ) {
+    state.doomScoreAlerted = true;
+    changed = true;
+    await fireAlertNotification(
+      "🔥 DoomScore Limit Exceeded",
+      `Your DoomScore reached ${doomScore} pts today, exceeding your target of ≤ ${targetDoomScore} pts. Put your phone down and protect your focus!`
+    );
+  }
+
+  if (changed) {
+    try {
+      await AsyncStorage.setItem(ALERT_STATE_KEY, JSON.stringify(state));
+    } catch {}
+  }
+}

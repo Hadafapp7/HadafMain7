@@ -43,6 +43,8 @@ interface ServerStatus {
   };
 }
 
+import { USER_COUNTRY_STORAGE_KEY } from "@/lib/countries";
+
 function detectDeviceIsIndia(): boolean {
   try {
     const opts = Intl.DateTimeFormat().resolvedOptions();
@@ -144,19 +146,37 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
   const [pkgs, setPkgs] = useState<ProPackages>({ monthly: null, annual: null });
   const [purchasing, setPurchasing] = useState(false);
   const [purchasesIssue, setPurchasesIssue] = useState<string | null>(null);
+  const [savedCountry, setSavedCountry] = useState<string | null>(null);
+
+  useEffect(() => {
+    AsyncStorage.getItem(USER_COUNTRY_STORAGE_KEY)
+      .then((c) => {
+        if (c) setSavedCountry(c.trim().toUpperCase());
+      })
+      .catch(() => {});
+  }, [isSignedIn, userId]);
 
   const status = useQuery<ServerStatus>({
     queryKey: STATUS_KEY,
     enabled: Boolean(isSignedIn),
     staleTime: 30_000,
     retry: 2,
-    queryFn: () => {
+    queryFn: async () => {
       let tz = "";
+      let country = savedCountry || "";
       try {
         tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
       } catch {}
+      if (!country) {
+        try {
+          country = (await AsyncStorage.getItem(USER_COUNTRY_STORAGE_KEY)) || "";
+        } catch {}
+      }
+      const headers: Record<string, string> = {};
+      if (tz) headers["x-timezone"] = tz;
+      if (country) headers["x-country-code"] = country.trim().toUpperCase();
       return customFetch<ServerStatus>("/api/subscription/status", {
-        headers: tz ? { "x-timezone": tz } : undefined,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
       });
     },
   });
@@ -321,8 +341,20 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
     const isLimited = plan === "limited";
     const monthly = toPlanOption("monthly", pkgs.monthly);
     const annual = toPlanOption("annual", pkgs.annual);
-    const isIndia = server?.pricing ? server.pricing.isIndia : DEVICE_IS_INDIA;
-    const regionalFallbackPrice = server?.pricing?.monthlyPriceLabel || (isIndia ? "₹299" : "$10");
+    const isIndia = savedCountry
+      ? savedCountry === "IN" || savedCountry === "INDIA"
+      : server?.pricing
+        ? server.pricing.isIndia
+        : DEVICE_IS_INDIA;
+    const regionalPriceLabel = isIndia ? "₹299" : "$10";
+    // For Indian users, always show ₹299 (never an unconverted $10 -> ₹950 Play Store price).
+    // For international users, show $10 (or Play Store USD price if it's <= $10.99).
+    const storeMonthlyPrice =
+      !isIndia && monthly?.currency === "USD" && monthly?.priceString
+        ? monthly.priceString
+        : isIndia && monthly?.currency === "INR" && monthly?.amount !== null && monthly.amount <= 320
+          ? monthly.priceString
+          : regionalPriceLabel;
     return {
       plan,
       isPro,
@@ -336,7 +368,7 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       analyticsLocked: isLimited,
       maxFocusMinutes: isLimited ? server?.limits.maxFocusMinutes ?? 5 : null,
       maxFocusSessionsPerDay: isLimited ? server?.limits.maxFocusSessionsPerDay ?? 1 : null,
-      priceLabel: monthly?.priceString || regionalFallbackPrice,
+      priceLabel: storeMonthlyPrice,
       plans: { monthly, annual },
       purchasesReady: Boolean(pkgs.monthly || pkgs.annual),
       purchasesIssue,

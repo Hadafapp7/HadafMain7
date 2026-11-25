@@ -12,6 +12,7 @@
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1152.0",
     "@aws-sdk/client-sesv2": "^3.1152.0",
+    "@aws-sdk/client-sns": "^3.1176.0",
     "@clerk/express": "^2.1.35",
     "@clerk/shared": "^4.23.0",
     "@workspace/api-zod": "workspace:*",
