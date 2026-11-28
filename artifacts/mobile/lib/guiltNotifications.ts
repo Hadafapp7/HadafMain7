@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { AppState, Platform } from "react-native";
 
 import {
+  isNativeNetworkConnected,
   requestNotificationPermission,
   showNativeNotification,
 } from "../modules/hadaf-native/src";
@@ -33,8 +34,69 @@ interface GuiltResponse {
 const PREFIX = "guilt-";
 const SHOWN_KEY = "guilt_shown_ids_v3";
 const LAST_USER_KEY = "guilt_last_user_id_v1";
+const OFFLINE_QUEUE_KEY = "@hadaf/offline_notif_queue_v1";
 const CHANNEL_ID = "guilt";
 const MIN_GAP_MS = 60_000;
+
+export interface CachedNotificationItem {
+  id: string;
+  title: string;
+  body: string;
+  trigger?: string;
+  cachedAt: number;
+}
+
+/** Saves a notification into local offline cache when mobile internet is OFF. */
+export async function queueNotificationOffline(item: CachedNotificationItem): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+    const list: CachedNotificationItem[] = raw ? JSON.parse(raw) : [];
+    if (!list.some((x) => x.id === item.id)) {
+      list.push(item);
+      await AsyncStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(list.slice(-15)));
+    }
+  } catch {}
+}
+
+/**
+ * Flushes any notifications cached while the user was offline FIRST,
+ * then triggers regular notification sync once network is back online.
+ */
+export async function flushOfflineNotificationsThenSync(): Promise<void> {
+  if (Platform.OS === "web") return;
+  try {
+    if ((await AsyncStorage.getItem("local_notifications_enabled")) === "false") return;
+    const connected = isNativeNetworkConnected();
+    if (connected === false) return;
+
+    const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+    const queued: CachedNotificationItem[] = raw ? JSON.parse(raw) : [];
+    if (queued.length > 0) {
+      await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY);
+      ensureHandler();
+      for (let i = 0; i < queued.length; i++) {
+        const q = queued[i];
+        await fireImmediateGuilt(
+          {
+            id: q.id,
+            trigger: q.trigger || "offline_cached",
+            title: q.title,
+            body: q.body,
+            source: "offline_cache",
+          },
+          `${PREFIX}cached-${q.id}`
+        );
+        if (i < queued.length - 1) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+    }
+  } catch (e) {
+    console.log("[Guilt] flushOfflineNotifications error:", e);
+  }
+  // After sending cached offline notifications first, sync regular scheduled notifications
+  await syncGuiltNotifications(true);
+}
 
 let handlerSet = false;
 let lastSync = 0;
@@ -127,10 +189,12 @@ async function scheduleFutureGuilt(
     60,
     Math.round((at.getTime() - Date.now()) / 1000),
   );
+  const dateType = Notifications.SchedulableTriggerInputTypes?.DATE ?? "date";
   const timeIntervalType =
     Notifications.SchedulableTriggerInputTypes?.TIME_INTERVAL ?? "timeInterval";
-  const dateType = Notifications.SchedulableTriggerInputTypes?.DATE ?? "date";
 
+  // Prefer exact wall-clock DATE trigger (uses Android AlarmManager so notifications fire ON TIME
+  // in the background even when Hadaf is closed — instead of firing late when the user opens the app!)
   try {
     await Notifications.scheduleNotificationAsync({
       identifier,
@@ -142,9 +206,8 @@ async function scheduleFutureGuilt(
         data: { guilt: true, trigger: item.trigger },
       },
       trigger: {
-        type: timeIntervalType,
-        seconds: secondsFromNow,
-        repeats: false,
+        type: dateType,
+        date: at,
         channelId: CHANNEL_ID,
       },
     });
@@ -158,7 +221,12 @@ async function scheduleFutureGuilt(
           sound: true,
           data: { guilt: true, trigger: item.trigger },
         },
-        trigger: { type: dateType, date: at, channelId: CHANNEL_ID },
+        trigger: {
+          type: timeIntervalType,
+          seconds: secondsFromNow,
+          repeats: false,
+          channelId: CHANNEL_ID,
+        },
       });
     } catch (e) {
       console.log("[Guilt] could not schedule future guilt notification:", e);
@@ -387,6 +455,20 @@ export async function syncGuiltNotifications(force = false): Promise<void> {
       }
     }
 
+    // If mobile internet is OFF, cache any due notification locally so it fires FIRST when network returns!
+    const isOnline = isNativeNetworkConnected();
+    if (isOnline === false) {
+      const slotKey = currentDaySlotKey();
+      await queueNotificationOffline({
+        id: `offline-nudge-${slotKey}`,
+        title: "Hadaf Check-In 🎯",
+        body: "You were offline earlier — open Hadaf to sync your screen time, goals, and keep your streak alive.",
+        trigger: "offline_cached",
+        cachedAt: Date.now(),
+      });
+      return;
+    }
+
     // Fetch current logged-in user so we scope notifications strictly to this user and their actual name
     let currentUserId = "anon";
     let currentFirstName = "";
@@ -440,6 +522,8 @@ export async function syncGuiltNotifications(force = false): Promise<void> {
 
     await cancelAllGuilt();
 
+    // Do NOT pop up old/immediate guilt notifications while the user just opened Hadaf!
+    // Instead, schedule them 15 minutes ahead so notifications arrive in the background when the user leaves the app.
     const fresh = (data.immediate ?? [])
       .map((i) => ({ ...i, title: sanitizeName(i.title), body: sanitizeName(i.body) }))
       .filter((i) => !shown.includes(i.id))
@@ -447,9 +531,8 @@ export async function syncGuiltNotifications(force = false): Promise<void> {
 
     for (const item of fresh) {
       shown.push(item.id);
-      setTimeout(() => {
-        void fireImmediateGuilt(item, `${PREFIX}now-${item.id}`);
-      }, 2500);
+      const laterDate = new Date(Date.now() + 15 * 60_000);
+      await scheduleFutureGuilt(item, laterDate, `${PREFIX}bg-${item.id}`);
     }
     await AsyncStorage.setItem(userShownKey, JSON.stringify(shown.slice(-100)));
 

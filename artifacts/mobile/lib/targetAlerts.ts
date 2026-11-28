@@ -1,7 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
 
-import { showNativeNotification } from "../modules/hadaf-native/src";
+import { isNativeNetworkConnected, showNativeNotification } from "../modules/hadaf-native/src";
+import { queueNotificationOffline } from "./guiltNotifications";
 import { localDayKey } from "./usageStats";
 
 let Notifications: any = null;
@@ -31,6 +32,18 @@ async function fireAlertNotification(title: string, body: string): Promise<void>
     const enabled = await AsyncStorage.getItem("local_notifications_enabled");
     if (enabled === "false") return;
   } catch {}
+
+  // If mobile internet is OFF, cache this alert so it fires FIRST when internet returns!
+  if (isNativeNetworkConnected() === false) {
+    await queueNotificationOffline({
+      id: `target-${Date.now()}`,
+      title,
+      body,
+      trigger: "target_exceeded",
+      cachedAt: Date.now(),
+    });
+    return;
+  }
 
   try {
     showNativeNotification(title, body, false, 0);

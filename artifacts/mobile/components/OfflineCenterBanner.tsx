@@ -1,6 +1,6 @@
 import { MaterialIcons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppState,
   Platform,
@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
 
+import { flushOfflineNotificationsThenSync } from "@/lib/guiltNotifications";
 import { isNativeNetworkConnected } from "../modules/hadaf-native/src";
 
 // ── Wi-Fi with Question Mark Icon ──────────────────────────────────────────────
@@ -58,18 +59,29 @@ function WifiQuestionIcon({ size = 48 }: { size?: number }) {
 export default function OfflineCenterBanner() {
   const [isOffline, setIsOffline] = useState(false);
   const [checking, setChecking] = useState(false);
+  const wasOfflineRef = useRef(false);
+
+  const updateOnlineState = useCallback((offlineNow: boolean) => {
+    const cameBackOnline = wasOfflineRef.current && !offlineNow;
+    wasOfflineRef.current = offlineNow;
+    setIsOffline(offlineNow);
+    if (cameBackOnline) {
+      // Mobile internet turned back ON -> flush cached offline notifications FIRST, then regular notifications!
+      void flushOfflineNotificationsThenSync();
+    }
+  }, []);
 
   const checkNetwork = useCallback(async () => {
     // 1. Web browser check
     if (Platform.OS === "web" && typeof navigator !== "undefined" && navigator.onLine === false) {
-      setIsOffline(true);
+      updateOnlineState(true);
       return;
     }
 
     // 2. Native Android ConnectivityManager check
     const nativeConnected = isNativeNetworkConnected();
     if (nativeConnected !== null) {
-      setIsOffline(!nativeConnected);
+      updateOnlineState(!nativeConnected);
       return;
     }
 
@@ -82,11 +94,11 @@ export default function OfflineCenterBanner() {
         signal: controller.signal,
       });
       clearTimeout(timeout);
-      setIsOffline(!res.ok);
+      updateOnlineState(!res.ok);
     } catch {
-      setIsOffline(true);
+      updateOnlineState(true);
     }
-  }, []);
+  }, [updateOnlineState]);
 
   useEffect(() => {
     void checkNetwork();
