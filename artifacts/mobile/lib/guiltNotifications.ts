@@ -256,6 +256,95 @@ async function buildClientConsistencyGuilt(
 }
 
 /**
+ * Schedules 7 high-impact daily Hadaf notifications across the next 3 days (21 rolling slots)
+ * so the user stays engaged and never forgets about Hadaf.
+ */
+function buildDailyRetentionSchedule(firstName: string): GuiltItem[] {
+  const who = firstName ? `${firstName}, ` : "";
+  const dailySlots: { hour: number; minute: number; key: string; title: string; body: string }[] = [
+    {
+      hour: 8,
+      minute: 30,
+      key: "morning-kickoff",
+      title: "Rise & Lock In ☀️",
+      body: `${who}new day, zero excuses. Open Hadaf, check your daily goals, and start your first Focus Session.`,
+    },
+    {
+      hour: 11,
+      minute: 0,
+      key: "midmorning-check",
+      title: "Morning Reality Check ⚡",
+      body: `${who}half the morning is already gone. Are you building your future or feeding the algorithm?`,
+    },
+    {
+      hour: 13,
+      minute: 30,
+      key: "midday-doomscore",
+      title: "Check Your DoomScore 📊",
+      body: `${who}don't let a quick break turn into a 2-hour scroll. Check your screen time and lock in on Hadaf.`,
+    },
+    {
+      hour: 16,
+      minute: 0,
+      key: "afternoon-slump",
+      title: "4 PM Distraction Alert 🎯",
+      body: `${who}this is the hour most people lose focus. Run a quick 15-minute Hadaf sprint right now.`,
+    },
+    {
+      hour: 18,
+      minute: 30,
+      key: "evening-goals",
+      title: "Your Goals Are Waiting 🏁",
+      body: `${who}don't leave today's goals unfinished. Knock one out now and earn XP toward your next level.`,
+    },
+    {
+      hour: 21,
+      minute: 0,
+      key: "night-doomscroll",
+      title: "Stop Nighttime Doomscrolling 🛑",
+      body: `${who}reels at 9 PM steal tomorrow's energy. Open Hadaf, review your screen time, and lock distracting apps.`,
+    },
+    {
+      hour: 22,
+      minute: 45,
+      key: "streak-saver",
+      title: "Protect Your Streak 🔥",
+      body: `${who}last chance today — log your daily mood, wrap up your goals, and keep your Hadaf streak alive.`,
+    },
+  ];
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const out: GuiltItem[] = [];
+
+  for (let dayOffset = 0; dayOffset < 3; dayOffset++) {
+    for (const slot of dailySlots) {
+      const fireDate = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + dayOffset,
+        slot.hour,
+        slot.minute,
+        0,
+        0,
+      );
+      if (fireDate.getTime() > nowMs + 60_000) {
+        const dayStr = `${fireDate.getFullYear()}-${String(fireDate.getMonth() + 1).padStart(2, "0")}-${String(fireDate.getDate()).padStart(2, "0")}`;
+        out.push({
+          id: `daily-${slot.key}-${dayStr}`,
+          trigger: "daily_retention",
+          title: slot.title,
+          body: slot.body,
+          source: "daily_schedule",
+          fireAt: fireDate.toISOString(),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Asks the backend (AWS Bedrock) for guilt messages based on the user's goals, focus sessions
  * and app usage, then shows / schedules them as local notifications.
  * Safe to call as often as you like - it is throttled and fully error-tolerant.
@@ -364,7 +453,12 @@ export async function syncGuiltNotifications(force = false): Promise<void> {
     }
     await AsyncStorage.setItem(userShownKey, JSON.stringify(shown.slice(-100)));
 
-    for (const rawItem of data.scheduled ?? []) {
+    const allScheduled: GuiltItem[] = [
+      ...(data.scheduled ?? []),
+      ...buildDailyRetentionSchedule(currentFirstName),
+    ];
+
+    for (const rawItem of allScheduled) {
       const item = {
         ...rawItem,
         title: sanitizeName(rawItem.title),

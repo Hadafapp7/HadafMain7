@@ -21,20 +21,89 @@ function getSnsClient(): SNSClient | null {
 }
 
 /**
- * Sends a real transactional SMS matching the exact Swiggy OTP format:
- *   SenderID: "HADAF" (displays as XX-HADAF-S under TRAI DLT in India)
- *   Message:  "Use OTP 626397 to log into your Hadaf account. Do not share it with anyone."
+ * Global Multi-Country Transactional SMS Delivery (works for ALL countries worldwide).
+ * Uses Swiggy-style clean OTP format:
+ *   "Use OTP 626397 to log into your Hadaf account. Do not share it with anyone."
  *
- * Supports:
- *   1. Fast2SMS (if FAST2SMS_API_KEY is set — instant India SMS inbox delivery)
- *   2. AWS SNS (uses configured AWS credentials + optional TRAI DLT Entity/Template IDs)
+ * Provider cascade (uses whichever credentials are configured in ECS/env):
+ *   1. Twilio REST API (180+ countries globally — US, UK, IN, UAE, SA, CA, AU, EU, etc.)
+ *   2. MSG91 Global OTP API (190+ countries + India TRAI DLT)
+ *   3. Fast2SMS (optional India +91 fast-path)
+ *   4. AWS SNS Transactional SMS (200+ countries globally; omits alphanumeric SenderID for +1 US/CA where carriers block it)
  */
 async function sendOtpSms(e164Phone: string, code: string, country?: string): Promise<boolean> {
   const message = `Use OTP ${code} to log into your Hadaf account. Do not share it with anyone.`;
-
-  // 1. Optional Fast2SMS route for India (+91)
-  const fast2SmsKey = process.env.FAST2SMS_API_KEY?.trim();
   const digitsOnly = e164Phone.replace(/\D/g, "");
+  const normalizedE164 = `+${digitsOnly}`;
+
+  // 1. Twilio (Global — all countries)
+  const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const twilioFrom = process.env.TWILIO_FROM_NUMBER?.trim();
+  const twilioMsgSvc = process.env.TWILIO_MESSAGING_SERVICE_SID?.trim();
+  if (twilioSid && twilioToken && (twilioFrom || twilioMsgSvc)) {
+    try {
+      const form = new URLSearchParams();
+      form.append("To", normalizedE164);
+      form.append("Body", message);
+      if (twilioMsgSvc) {
+        form.append("MessagingServiceSid", twilioMsgSvc);
+      } else if (twilioFrom) {
+        form.append("From", twilioFrom);
+      }
+      const basicAuth = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
+      const resp = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/Messages.json`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${basicAuth}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: form.toString(),
+        }
+      );
+      const json: any = await resp.json().catch(() => ({}));
+      if (resp.ok && json?.sid) {
+        console.log(`[Auth SMS] Sent global OTP SMS via Twilio to ${normalizedE164} (sid=${json.sid})`);
+        return true;
+      }
+      console.warn("[Auth SMS] Twilio failed, trying next provider:", json?.message ?? resp.status);
+    } catch (err: any) {
+      console.warn("[Auth SMS] Twilio error, trying next provider:", err?.message ?? err);
+    }
+  }
+
+  // 2. MSG91 (Global 190+ countries + India DLT)
+  const msg91Key = process.env.MSG91_AUTH_KEY?.trim();
+  const msg91TemplateId = process.env.MSG91_TEMPLATE_ID?.trim();
+  if (msg91Key && msg91TemplateId) {
+    try {
+      const resp = await fetch("https://control.msg91.com/api/v5/otp", {
+        method: "POST",
+        headers: {
+          authkey: msg91Key,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          template_id: msg91TemplateId,
+          mobile: digitsOnly,
+          otp: code,
+        }),
+      });
+      const json: any = await resp.json().catch(() => ({}));
+      if (resp.ok && json?.type === "success") {
+        console.log(`[Auth SMS] Sent global OTP SMS via MSG91 to ${normalizedE164}`);
+        return true;
+      }
+      console.warn("[Auth SMS] MSG91 failed, trying next provider:", json);
+    } catch (err: any) {
+      console.warn("[Auth SMS] MSG91 error, trying next provider:", err?.message ?? err);
+    }
+  }
+
+  // 3. Fast2SMS (optional India +91 fast-path)
+  const fast2SmsKey = process.env.FAST2SMS_API_KEY?.trim();
   if (fast2SmsKey && digitsOnly.startsWith("91") && digitsOnly.length === 12) {
     try {
       const local10 = digitsOnly.slice(2);
@@ -61,38 +130,42 @@ async function sendOtpSms(e164Phone: string, code: string, country?: string): Pr
     }
   }
 
-  // 2. AWS SNS transactional SMS
+  // 4. AWS SNS Transactional SMS (Global 200+ countries)
   const client = getSnsClient();
   if (!client) {
     console.warn("[Auth SMS] AWS credentials not configured; skipping SNS SMS.");
     return false;
   }
 
+  const isNorthAmerica = digitsOnly.startsWith("1") && digitsOnly.length === 11;
   const senderId = (process.env.AWS_SNS_SENDER_ID || "HADAF").replace(/[^A-Za-z0-9]/g, "").slice(0, 11);
 
   const attrs: Record<string, { DataType: string; StringValue: string }> = {
-    "AWS.SNS.SMS.SenderID": { DataType: "String", StringValue: senderId },
     "AWS.SNS.SMS.SMSType": { DataType: "String", StringValue: "Transactional" },
   };
-  if (process.env.AWS_SNS_ENTITY_ID) {
+  // US & Canada (+1) carriers reject alphanumeric SenderIDs — only attach SenderID for non-+1 countries
+  if (!isNorthAmerica && senderId) {
+    attrs["AWS.SNS.SMS.SenderID"] = { DataType: "String", StringValue: senderId };
+  }
+  if (digitsOnly.startsWith("91") && process.env.AWS_SNS_ENTITY_ID) {
     attrs["AWS.MM.SMS.EntityId"] = { DataType: "String", StringValue: process.env.AWS_SNS_ENTITY_ID };
   }
-  if (process.env.AWS_SNS_TEMPLATE_ID) {
+  if (digitsOnly.startsWith("91") && process.env.AWS_SNS_TEMPLATE_ID) {
     attrs["AWS.MM.SMS.TemplateId"] = { DataType: "String", StringValue: process.env.AWS_SNS_TEMPLATE_ID };
   }
 
   try {
     const resp = await client.send(
       new PublishCommand({
-        PhoneNumber: e164Phone,
+        PhoneNumber: normalizedE164,
         Message: message,
         MessageAttributes: attrs,
       })
     );
-    console.log(`[Auth SMS] Sent OTP SMS via AWS SNS to ${e164Phone} (country=${country || "auto"}, messageId=${resp.MessageId})`);
+    console.log(`[Auth SMS] Sent global OTP SMS via AWS SNS to ${normalizedE164} (country=${country || "auto"}, messageId=${resp.MessageId})`);
     return true;
   } catch (err: any) {
-    console.warn(`[Auth SMS] AWS SNS SMS delivery failed for ${e164Phone}:`, err?.message ?? err);
+    console.warn(`[Auth SMS] AWS SNS SMS delivery failed for ${normalizedE164}:`, err?.message ?? err);
     return false;
   }
 }
