@@ -29,6 +29,7 @@ import {
   COUNTRY_OPTIONS,
   USER_COUNTRY_STORAGE_KEY,
   findCountryByDialCode,
+  validatePhoneForCountry,
   type CountryOption,
 } from "@/lib/countries";
 import { getDevicePhoneNumber, requestPhoneNumberHint, addPhoneNumberListener, showNativeNotification } from "../../modules/hadaf-native/src";
@@ -95,10 +96,13 @@ export default function SignInScreen() {
   const [showBottomPrompt, setShowBottomPrompt] = useState(false);
   const [suggestedPhone, setSuggestedPhone] = useState("+91 98765 43210");
   
-  // Success animation state
+  // Success animation state (Swiggy/Zomato-style green & black confirmation)
   const [showSuccessTick, setShowSuccessTick] = useState(false);
   const tickScale = useRef(new Animated.Value(0)).current;
   const tickOpacity = useRef(new Animated.Value(0)).current;
+  const ringScale = useRef(new Animated.Value(0.6)).current;
+  const ringOpacity = useRef(new Animated.Value(0.9)).current;
+  const barWidth = useRef(new Animated.Value(0)).current;
 
   const otpRef = useRef<TextInput>(null);
   const pollingRef = useRef<any>(null);
@@ -321,19 +325,13 @@ export default function SignInScreen() {
         setError("Country code must start with '+' (e.g. +91)");
         return;
       }
-      if (!digitsClean) {
-        setError("Please enter your mobile number.");
-        return;
-      }
 
-      // India specific digit verification (exactly 10 digits)
-      if (codeClean === "+91" && digitsClean.length !== 10) {
-        setError("Indian mobile number must be exactly 10 digits.");
-        return;
-      }
-
-      if (digitsClean.length < 7 || digitsClean.length > 12) {
-        setError("Please enter a valid mobile number.");
+      // Point 7: Strict country-aware phone number length, prefix, and fake-number validation
+      const activeCountry =
+        findCountryByDialCode(codeClean) ?? selectedCountryRef.current;
+      const phoneCheck = validatePhoneForCountry(activeCountry, digitsClean);
+      if (!phoneCheck.valid) {
+        setError(phoneCheck.error || "Please enter a valid mobile number.");
         return;
       }
 
@@ -357,12 +355,12 @@ export default function SignInScreen() {
         devOtpRef.current = otpReq.devOtp ?? null;
         setOtp("");
         setStep("otp");
-        // Show properly formatted HADAF-APP OTP message & autofill when devOtp is present
+        // Show Swiggy-format OTP fallback notification only if carrier SMS didn't deliver yet
         if (otpReq.devOtp) {
           if (!otpReq.smsDelivered) {
             showNativeNotification(
-              "HADAF-APP",
-              `[HADAF-APP] Your Hadaf verification OTP is ${otpReq.devOtp}. Valid for 5 minutes.`,
+              "VA-HADAF-S",
+              `Use OTP ${otpReq.devOtp} to log into your Hadaf account. Do not share it with anyone.`,
               false,
               0
             );
@@ -434,32 +432,51 @@ export default function SignInScreen() {
     setShowSuccessTick(true);
     Vibration.vibrate(200);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    tickScale.setValue(0);
+    tickOpacity.setValue(0);
+    ringScale.setValue(0.6);
+    ringOpacity.setValue(0.85);
+    barWidth.setValue(0);
 
     Animated.parallel([
       Animated.spring(tickScale, {
         toValue: 1,
-        tension: 50,
-        friction: 4,
+        tension: 65,
+        friction: 5,
         useNativeDriver: true,
       }),
       Animated.timing(tickOpacity, {
         toValue: 1,
-        duration: 300,
+        duration: 280,
         useNativeDriver: true,
-      })
+      }),
+      Animated.timing(ringScale, {
+        toValue: 1.65,
+        duration: 900,
+        useNativeDriver: true,
+      }),
+      Animated.timing(ringOpacity, {
+        toValue: 0,
+        duration: 900,
+        useNativeDriver: true,
+      }),
+      Animated.timing(barWidth, {
+        toValue: 1,
+        duration: 1450,
+        useNativeDriver: false,
+      }),
     ]).start(() => {
       setTimeout(async () => {
         console.log("[Verification] Successful verification, activating session:", sessionId);
         await AsyncStorage.setItem(USER_COUNTRY_STORAGE_KEY, selectedCountryRef.current.code).catch(() => {});
         await setActive!({ session: sessionId });
-        // Persist user's chosen country to database so pricing & SMS sync immediately
         setTimeout(() => {
           customFetch("/api/users/me", {
             method: "PATCH",
             body: JSON.stringify({ country: selectedCountryRef.current.code }),
           }).catch(() => {});
         }, 600);
-      }, 1500);
+      }, 250);
     });
   };
 
@@ -575,22 +592,91 @@ export default function SignInScreen() {
           },
         ]}
       >
-        {/* Success Tick Modal */}
+        {/* Swiggy/Zomato-style Green & Black OTP Verification Successful Modal */}
         <Modal visible={showSuccessTick} transparent animationType="fade">
-          <View style={[styles.successOverlay, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
-            <Animated.View
-              style={[
-                styles.successCircle,
-                {
-                  transform: [{ scale: tickScale }],
-                  opacity: tickOpacity,
-                  backgroundColor: "#22c55e",
-                }
-              ]}
+          <View style={[styles.successOverlay, { backgroundColor: "rgba(0,0,0,0.78)", paddingHorizontal: 24 }]}>
+            <View
+              style={{
+                width: "100%",
+                maxWidth: 330,
+                backgroundColor: "#0a0a0c",
+                borderRadius: 28,
+                paddingVertical: 32,
+                paddingHorizontal: 24,
+                alignItems: "center",
+                borderWidth: 1.5,
+                borderColor: "rgba(34, 197, 94, 0.45)",
+              }}
             >
-              <MaterialCommunityIcons name="check" size={54} color="#ffffff" />
-            </Animated.View>
-            <Text style={styles.successText}>Verification Successful!</Text>
+              <View style={{ width: 112, height: 112, alignItems: "center", justifyContent: "center" }}>
+                <Animated.View
+                  style={{
+                    position: "absolute",
+                    width: 96,
+                    height: 96,
+                    borderRadius: 48,
+                    borderWidth: 3,
+                    borderColor: "#22c55e",
+                    transform: [{ scale: ringScale }],
+                    opacity: ringOpacity,
+                  }}
+                />
+                <Animated.View
+                  style={[
+                    styles.successCircle,
+                    {
+                      transform: [{ scale: tickScale }],
+                      opacity: tickOpacity,
+                      backgroundColor: "#22c55e",
+                      borderWidth: 4,
+                      borderColor: "#052e16",
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="check-bold" size={48} color="#000000" />
+                </Animated.View>
+              </View>
+
+              <View
+                style={{
+                  marginTop: 14,
+                  backgroundColor: "rgba(34, 197, 94, 0.16)",
+                  paddingHorizontal: 12,
+                  paddingVertical: 5,
+                  borderRadius: 999,
+                }}
+              >
+                <Text style={{ color: "#4ade80", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.4 }}>
+                  VERIFIED · HADAF
+                </Text>
+              </View>
+
+              <Text style={[styles.successText, { marginTop: 12, fontSize: 20, color: "#ffffff", textAlign: "center" }]}>
+                OTP Verification Successful
+              </Text>
+              <Text style={{ color: "rgba(255,255,255,0.65)", fontSize: 13, fontFamily: "Inter_400Regular", textAlign: "center", marginTop: 6 }}>
+                You're locked in. Opening your focus dashboard...
+              </Text>
+
+              <View
+                style={{
+                  width: "100%",
+                  height: 5,
+                  borderRadius: 3,
+                  backgroundColor: "rgba(255,255,255,0.12)",
+                  marginTop: 22,
+                  overflow: "hidden",
+                }}
+              >
+                <Animated.View
+                  style={{
+                    height: "100%",
+                    backgroundColor: "#22c55e",
+                    width: barWidth.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
+                  }}
+                />
+              </View>
+            </View>
           </View>
         </Modal>
 
@@ -791,10 +877,10 @@ export default function SignInScreen() {
                       setPhoneDigits(t.replace(/\D/g, ""));
                       setError(null);
                     }}
-                    placeholder="98765 43210"
+                    placeholder={selectedCountry.example}
                     placeholderTextColor={colors.mutedForeground}
                     keyboardType="phone-pad"
-                    maxLength={10}
+                    maxLength={selectedCountry.maxDigits}
                     onSubmitEditing={() => sendCode()}
                     returnKeyType="send"
                   />

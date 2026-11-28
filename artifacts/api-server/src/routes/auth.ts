@@ -21,18 +21,54 @@ function getSnsClient(): SNSClient | null {
 }
 
 /**
- * Sends a real transactional SMS via AWS SNS with Sender ID "HADAFAPP"
- * and formatted message "[HADAF-APP] Your Hadaf verification OTP is XXXXXX...".
+ * Sends a real transactional SMS matching the exact Swiggy OTP format:
+ *   SenderID: "HADAF" (displays as XX-HADAF-S under TRAI DLT in India)
+ *   Message:  "Use OTP 626397 to log into your Hadaf account. Do not share it with anyone."
+ *
+ * Supports:
+ *   1. Fast2SMS (if FAST2SMS_API_KEY is set — instant India SMS inbox delivery)
+ *   2. AWS SNS (uses configured AWS credentials + optional TRAI DLT Entity/Template IDs)
  */
 async function sendOtpSms(e164Phone: string, code: string, country?: string): Promise<boolean> {
+  const message = `Use OTP ${code} to log into your Hadaf account. Do not share it with anyone.`;
+
+  // 1. Optional Fast2SMS route for India (+91)
+  const fast2SmsKey = process.env.FAST2SMS_API_KEY?.trim();
+  const digitsOnly = e164Phone.replace(/\D/g, "");
+  if (fast2SmsKey && digitsOnly.startsWith("91") && digitsOnly.length === 12) {
+    try {
+      const local10 = digitsOnly.slice(2);
+      const resp = await fetch("https://www.fast2sms.com/dev/bulkV2", {
+        method: "POST",
+        headers: {
+          authorization: fast2SmsKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          route: "otp",
+          variables_values: code,
+          numbers: local10,
+        }),
+      });
+      const json: any = await resp.json().catch(() => ({}));
+      if (resp.ok && json?.return === true) {
+        console.log(`[Auth SMS] Sent OTP SMS via Fast2SMS to +91${local10}`);
+        return true;
+      }
+      console.warn("[Auth SMS] Fast2SMS failed, falling back to AWS SNS:", json);
+    } catch (err: any) {
+      console.warn("[Auth SMS] Fast2SMS error, falling back to AWS SNS:", err?.message ?? err);
+    }
+  }
+
+  // 2. AWS SNS transactional SMS
   const client = getSnsClient();
   if (!client) {
     console.warn("[Auth SMS] AWS credentials not configured; skipping SNS SMS.");
     return false;
   }
 
-  const senderId = (process.env.AWS_SNS_SENDER_ID || "HADAFAPP").replace(/[^A-Za-z0-9]/g, "").slice(0, 11);
-  const message = `[HADAF-APP] Your Hadaf verification OTP is ${code}. Valid for 5 minutes. Do not share this code with anyone.`;
+  const senderId = (process.env.AWS_SNS_SENDER_ID || "HADAF").replace(/[^A-Za-z0-9]/g, "").slice(0, 11);
 
   const attrs: Record<string, { DataType: string; StringValue: string }> = {
     "AWS.SNS.SMS.SenderID": { DataType: "String", StringValue: senderId },

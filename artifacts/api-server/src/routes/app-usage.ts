@@ -57,13 +57,19 @@ router.post("/app-usage", requireAuth, async (req, res): Promise<void> => {
   }
   await updateStreak(req.userId!);
 
-  const todayStart = new Date();
+  const rawDate = typeof req.body?.date === "string" ? req.body.date.trim() : "";
+  const dateMatch = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const targetDate = dateMatch
+    ? new Date(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]), 12, 0, 0, 0)
+    : new Date();
+
+  const todayStart = new Date(targetDate);
   todayStart.setHours(0, 0, 0, 0);
 
-  const todayEnd = new Date();
+  const todayEnd = new Date(targetDate);
   todayEnd.setHours(23, 59, 59, 999);
 
-  // Check if an entry for the same appName already exists today
+  // Check if an entry for the same appName already exists on that calendar day
   const existing = await db
     .select()
     .from(appUsageEntriesTable)
@@ -81,15 +87,22 @@ router.post("/app-usage", requireAuth, async (req, res): Promise<void> => {
     // Update the existing entry's duration to the latest value
     const [updated] = await db
       .update(appUsageEntriesTable)
-      .set({ durationMinutes: parsed.data.durationMinutes })
+      .set({
+        durationMinutes: Math.max(existing[0].durationMinutes, parsed.data.durationMinutes),
+        ...(parsed.data.category ? { category: parsed.data.category } : {}),
+      })
       .where(eq(appUsageEntriesTable.id, existing[0].id))
       .returning();
     res.status(200).json(updated);
   } else {
-    // Insert new entry
+    // Insert new entry (preserving exact historical date when backfilling missed days)
     const [entry] = await db
       .insert(appUsageEntriesTable)
-      .values({ ...parsed.data, userId: req.userId! })
+      .values({
+        ...parsed.data,
+        userId: req.userId!,
+        ...(dateMatch ? { loggedAt: targetDate } : {}),
+      })
       .returning();
     res.status(201).json(entry);
   }

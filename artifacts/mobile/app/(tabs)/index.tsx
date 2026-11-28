@@ -968,18 +968,20 @@ function MoodCheckModal({
 }
 
 // ── Oval accent card (Daily Tasks / Mood Check / Streaks) ─────────────────────
-function OvalCard({ bg, iconColor, icon, label1, label2, badgeText, badgeBg, onPress }: {
+function OvalCard({ bg, iconColor, icon, label1, label2, badgeText, badgeBg, onPress, disabled = false }: {
   bg: string; iconColor: string;
   icon: React.ComponentProps<typeof MaterialIcons>["name"];
   label1: string; label2?: string;
   badgeText?: string; badgeBg?: string;
   onPress?: () => void;
+  disabled?: boolean;
 }) {
   return (
     <TouchableOpacity
       style={[styles.ovalCard, { backgroundColor: bg }]}
-      onPress={onPress}
-      activeOpacity={0.8}
+      onPress={disabled ? undefined : onPress}
+      disabled={disabled}
+      activeOpacity={disabled ? 1 : 0.8}
     >
       <MaterialIcons name={icon} size={30} color={iconColor} />
       <Text style={[styles.ovalLabel, { color: iconColor }]}>{label1}</Text>
@@ -1146,6 +1148,30 @@ export default function HomeScreen() {
 
   const [showMoodModal, setShowMoodModal] = React.useState(false);
   const [isSavingMood, setIsSavingMood] = React.useState(false);
+  const [moodLoggedLocal, setMoodLoggedLocal] = React.useState<{ day: string; label: string } | null>(null);
+
+  useEffect(() => {
+    const today = localDayKey(new Date());
+    AsyncStorage.getItem("@hadaf/mood_logged_day_v1")
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.day === today) {
+            setMoodLoggedLocal(parsed);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const isMoodLoggedToday = Boolean(
+    todayMoodData?.logged || (moodLoggedLocal && moodLoggedLocal.day === localDayKey(new Date()))
+  );
+  const loggedMoodLabel = (
+    todayMoodData?.log?.moodLabel ||
+    moodLoggedLocal?.label ||
+    "LOGGED"
+  ).toUpperCase();
 
   const handleSaveMood = async (score: number, label: string, note: string) => {
     setIsSavingMood(true);
@@ -1154,6 +1180,9 @@ export default function HomeScreen() {
         method: "POST",
         body: JSON.stringify({ moodScore: score, moodLabel: label, note }),
       });
+      const rec = { day: localDayKey(new Date()), label };
+      setMoodLoggedLocal(rec);
+      AsyncStorage.setItem("@hadaf/mood_logged_day_v1", JSON.stringify(rec)).catch(() => {});
       setShowMoodModal(false);
       refetchTodayMood();
       refetchProfile();
@@ -1731,14 +1760,16 @@ export default function HomeScreen() {
             }}
           />
           <OvalCard
-            bg={todayMoodData?.logged ? "#e8f5e9" : "#fff3e0"}
-            iconColor={todayMoodData?.logged ? "#2e7d32" : "#d84315"}
+            bg={isMoodLoggedToday ? "#e8f5e9" : "#fff3e0"}
+            iconColor={isMoodLoggedToday ? "#2e7d32" : "#d84315"}
             icon="self-improvement"
             label1="MOOD"
-            label2={todayMoodData?.logged ? (todayMoodData.log?.moodLabel || "LOGGED").toUpperCase() : "CHECK"}
-            badgeText={todayMoodData?.logged ? "LOGGED" : "CHECK IN"}
-            badgeBg={todayMoodData?.logged ? "#2e7d32" : "#d84315"}
+            label2={isMoodLoggedToday ? loggedMoodLabel : "CHECK"}
+            badgeText={isMoodLoggedToday ? "LOGGED" : "CHECK IN"}
+            badgeBg={isMoodLoggedToday ? "#2e7d32" : "#d84315"}
+            disabled={isMoodLoggedToday}
             onPress={() => {
+              if (isMoodLoggedToday) return;
               Haptics.selectionAsync();
               setShowMoodModal(true);
             }}

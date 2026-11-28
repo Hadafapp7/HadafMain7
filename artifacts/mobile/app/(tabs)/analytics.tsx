@@ -64,7 +64,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
 import LockedOverlay from "@/components/LockedOverlay";
 import { useSubscription } from "@/hooks/useSubscription";
-import { hasUsagePermission, getDeviceUsageStats, getPeakSocialUsageWindow } from "../../modules/hadaf-native/src";
+import { hasUsagePermission, getDeviceUsageStats, getDailyUsageBreakdown, getPeakSocialUsageWindow, type DailyUsageBreakdownItem } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
 const SCREEN_W = Dimensions.get("window").width;
@@ -389,22 +389,19 @@ function buildTop5AppsForRange(
     totalsByApp.set(k, cur);
   }
 
-  // 2. Merge with native device stats for WEEK (7d) or MONTH/YEAR (30d)
+  // 2. Only fall back to aggregated native stats if we have ZERO per-day entries for the range
+  // (Never dump a 7-day total onto today's single bar!)
   const nativeSource = range === "WEEK" ? nativeWeekly : nativeMonthly;
   const currentSlotKey = slots.find((s) => s.isCurrent)?.key ?? slots[slots.length - 1]?.key;
-  for (const n of nativeSource) {
-    if (isNoiseApp(n.appName) || n.totalMinutes <= 0) continue;
-    const k = n.appName.toLowerCase();
-    const cur = totalsByApp.get(k);
-    if (!cur || n.totalMinutes > cur.totalMinutes) {
-      const bySlot = cur?.bySlot ?? new Map<string, number>();
-      const existingSlotSum = Array.from(bySlot.values()).reduce((a, b) => a + b, 0);
-      if (existingSlotSum < n.totalMinutes && currentSlotKey) {
-        bySlot.set(currentSlotKey, (bySlot.get(currentSlotKey) ?? 0) + (n.totalMinutes - existingSlotSum));
-      }
+  if (totalsByApp.size === 0) {
+    for (const n of nativeSource) {
+      if (isNoiseApp(n.appName) || n.totalMinutes <= 0) continue;
+      const k = n.appName.toLowerCase();
+      const bySlot = new Map<string, number>();
+      if (currentSlotKey) bySlot.set(currentSlotKey, n.totalMinutes);
       totalsByApp.set(k, {
         appName: n.appName,
-        category: n.category || cur?.category || "Other",
+        category: n.category || "Other",
         totalMinutes: n.totalMinutes,
         bySlot,
       });
@@ -1353,6 +1350,7 @@ export default function AnalyticsScreen() {
   const [refreshAnimKey, setRefreshAnimKey] = useState(0);
   const [nativeWeeklyApps, setNativeWeeklyApps] = useState<{ appName: string; category?: string; totalMinutes: number }[]>([]);
   const [nativeMonthlyApps, setNativeMonthlyApps] = useState<{ appName: string; category?: string; totalMinutes: number }[]>([]);
+  const [nativeDailyBreakdown, setNativeDailyBreakdown] = useState<DailyUsageBreakdownItem[]>([]);
   const [dashboardCachedApps, setDashboardCachedApps] = useState<{ appName: string; category?: string; dailyMinutes: number; totalMinutes: number }[]>([]);
   const [dailyPeakWindow, setDailyPeakWindow] = useState<string | null>(null);
 
@@ -1360,7 +1358,37 @@ export default function AnalyticsScreen() {
   const createUsageEntry = useCreateAppUsageEntry();
 
   const { data: rawEntries, isLoading: loadingEntries, refetch: refetchEntries } = useListAppUsageEntries();
-  const entries = Array.isArray(rawEntries) ? rawEntries : [];
+  const serverEntries = Array.isArray(rawEntries) ? rawEntries : [];
+
+  // Point 1 & 5: Merge OS-level per-day usage breakdown (all 7 days, even days when Hadaf wasn't opened!)
+  // with server entries so BOTH Weekly Screen Time vs Target AND App Usage Chart show accurate per-day bars!
+  const entries = useMemo<AppUsageEntry[]>(() => {
+    const byKey = new Map<string, AppUsageEntry>();
+    for (const e of serverEntries) {
+      const dayKey = new Date(e.loggedAt).toISOString().slice(0, 10);
+      const k = `${e.appName.toLowerCase()}|${dayKey}`;
+      const prev = byKey.get(k);
+      if (!prev || e.durationMinutes >= prev.durationMinutes) {
+        byKey.set(k, e);
+      }
+    }
+    for (const d of nativeDailyBreakdown) {
+      if (!d.appName || d.totalMinutes <= 0) continue;
+      const k = `${d.appName.toLowerCase()}|${d.date}`;
+      const prev = byKey.get(k);
+      if (!prev || d.totalMinutes > prev.durationMinutes) {
+        byKey.set(k, {
+          id: `native-${d.date}-${d.appName}`,
+          userId: "me",
+          appName: d.appName,
+          category: d.category,
+          durationMinutes: d.totalMinutes,
+          loggedAt: `${d.date}T12:00:00.000Z`,
+        } as AppUsageEntry);
+      }
+    }
+    return Array.from(byKey.values());
+  }, [serverEntries, nativeDailyBreakdown]);
   const { data: rawSummary, isLoading: loadingSummary, refetch: refetchSummary } = useGetAppUsageSummary();
   const summary = Array.isArray(rawSummary) ? rawSummary : [];
 
@@ -1484,24 +1512,27 @@ export default function AnalyticsScreen() {
 
     setSyncing(true);
     try {
-      const [statsToday, statsWeek, statsMonth] = await Promise.all([
+      const [statsToday, statsWeek, statsMonth, daily7] = await Promise.all([
         getDeviceUsageStats(1),
         getDeviceUsageStats(7),
         getDeviceUsageStats(30),
+        getDailyUsageBreakdown(7),
       ]);
       setNativeWeeklyApps(statsWeek);
       setNativeMonthlyApps(statsMonth);
-
-      const activeApps = statsToday.filter((a) => a.totalMinutes > 0).slice(0, 8);
-      if (activeApps.length > 0) {
+      if (daily7.length > 0) {
+        setNativeDailyBreakdown(daily7);
+        // Backfill all 7 days (including days when user didn't open Hadaf) to backend DB!
+        const toSync = daily7.filter((d) => d.totalMinutes > 0).slice(0, 42);
         await Promise.allSettled(
-          activeApps.map((app) =>
+          toSync.map((item) =>
             customFetch("/api/app-usage", {
               method: "POST",
               body: JSON.stringify({
-                appName: app.appName,
-                category: app.category ?? undefined,
-                durationMinutes: app.totalMinutes,
+                appName: item.appName,
+                category: item.category ?? undefined,
+                durationMinutes: item.totalMinutes,
+                date: item.date,
               }),
             })
           )
@@ -1510,6 +1541,26 @@ export default function AnalyticsScreen() {
         await queryClient.invalidateQueries({ queryKey: getGetAppUsageSummaryQueryKey() });
         void refetchEntries();
         void refetchSummary();
+      } else {
+        const activeApps = statsToday.filter((a) => a.totalMinutes > 0).slice(0, 8);
+        if (activeApps.length > 0) {
+          await Promise.allSettled(
+            activeApps.map((app) =>
+              customFetch("/api/app-usage", {
+                method: "POST",
+                body: JSON.stringify({
+                  appName: app.appName,
+                  category: app.category ?? undefined,
+                  durationMinutes: app.totalMinutes,
+                }),
+              })
+            )
+          );
+          await queryClient.invalidateQueries({ queryKey: getListAppUsageEntriesQueryKey() });
+          await queryClient.invalidateQueries({ queryKey: getGetAppUsageSummaryQueryKey() });
+          void refetchEntries();
+          void refetchSummary();
+        }
       }
     } catch (err: any) {
       console.warn("[Analytics] Error during stats sync:", err.message || err);

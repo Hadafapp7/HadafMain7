@@ -435,6 +435,160 @@ class UsageStatsModule : Module() {
       promise.resolve(result)
     }
 
+    // Point 1 & 5: Return exact per-day usage breakdown for each of the last N days (e.g. 7 days)
+    // using Android's OS-level UsageStatsManager so days when Hadaf wasn't opened are STILL accurately logged!
+    AsyncFunction("getDailyUsageBreakdown") { days: Int, promise: Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.resolve(emptyList<Map<String, Any>>())
+        return@AsyncFunction
+      }
+      val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+      val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), ctx.packageName)
+      } else {
+        @Suppress("DEPRECATION")
+        appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), ctx.packageName)
+      }
+      if (mode != AppOpsManager.MODE_ALLOWED) {
+        promise.resolve(emptyList<Map<String, Any>>())
+        return@AsyncFunction
+      }
+
+      try {
+        val usageManager = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val pm = ctx.packageManager
+        val homeLauncherPkg = try {
+          val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+          pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        } catch (_: Exception) { null }
+
+        fun isIgnored(pkg: String): Boolean {
+          if (pkg == ctx.packageName || pkg == homeLauncherPkg) return true
+          val l = pkg.lowercase()
+          return l.contains(".launcher") || l.contains("inputmethod") || l.contains("systemui") ||
+            l.contains("settings") || l.contains("incallui") || l.contains("telephonyui") ||
+            l.contains("server.telecom") || l.endsWith(".dialer") || l.endsWith(".phone") ||
+            l.contains("gms") || l.contains("packageinstaller") || l.contains("permissioncontroller") ||
+            l.contains("honeyboard")
+        }
+
+        val numDays = days.coerceIn(1, 30)
+        val outList = mutableListOf<Map<String, Any>>()
+        val nowMs = System.currentTimeMillis()
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+
+        for (dayOffset in (numDays - 1) downTo 0) {
+          val dayCal = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -dayOffset)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+          }
+          val dayStart = dayCal.timeInMillis
+          val dayEnd = if (dayOffset == 0) nowMs else (dayStart + 86_400_000L - 1L)
+          val dateStr = sdf.format(dayCal.time)
+
+          val evTotals = mutableMapOf<String, Long>()
+          try {
+            val events = usageManager.queryEvents(dayStart, dayEnd)
+            val activeStart = mutableMapOf<String, Long>()
+            val event = UsageEvents.Event()
+            while (events != null && events.hasNextEvent()) {
+              events.getNextEvent(event)
+              val t = event.eventType
+              val ts = event.timeStamp
+              if (t == UsageEvents.Event.SCREEN_NON_INTERACTIVE || t == UsageEvents.Event.DEVICE_SHUTDOWN) {
+                for ((p, st) in activeStart) {
+                  if (ts > st) evTotals[p] = (evTotals[p] ?: 0L) + (ts - st).coerceAtMost(6 * 3600_000L)
+                }
+                activeStart.clear()
+                continue
+              }
+              val p = event.packageName ?: continue
+              if (isIgnored(p)) {
+                if (t == UsageEvents.Event.ACTIVITY_RESUMED) {
+                  for ((op, st) in activeStart) {
+                    if (ts > st) evTotals[op] = (evTotals[op] ?: 0L) + (ts - st).coerceAtMost(6 * 3600_000L)
+                  }
+                  activeStart.clear()
+                }
+                continue
+              }
+              if (t == UsageEvents.Event.ACTIVITY_RESUMED) {
+                for ((op, st) in activeStart.toList()) {
+                  if (op != p) {
+                    activeStart.remove(op)
+                    if (ts > st) evTotals[op] = (evTotals[op] ?: 0L) + (ts - st).coerceAtMost(6 * 3600_000L)
+                  }
+                }
+                if (!activeStart.containsKey(p)) activeStart[p] = ts
+              } else if (t == UsageEvents.Event.ACTIVITY_PAUSED) {
+                val st = activeStart.remove(p)
+                if (st != null && ts > st) {
+                  evTotals[p] = (evTotals[p] ?: 0L) + (ts - st).coerceAtMost(6 * 3600_000L)
+                }
+              }
+            }
+            for ((p, st) in activeStart) {
+              if (dayEnd > st) evTotals[p] = (evTotals[p] ?: 0L) + (dayEnd - st).coerceAtMost(6 * 3600_000L)
+            }
+          } catch (_: Exception) {}
+
+          // Fallback to INTERVAL_DAILY bucket for older days where Android may have pruned raw events
+          if (evTotals.isEmpty()) {
+            try {
+              val stats = usageManager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayStart, dayEnd)
+              for (s in stats) {
+                if (s.totalTimeInForeground <= 0 || isIgnored(s.packageName)) continue
+                if (s.lastTimeStamp < dayStart || s.firstTimeStamp > dayEnd) continue
+                evTotals[s.packageName] = (evTotals[s.packageName] ?: 0L) + s.totalTimeInForeground
+              }
+            } catch (_: Exception) {}
+          }
+
+          val topForDay = evTotals.entries
+            .sortedByDescending { it.value }
+            .take(12)
+
+          for ((pkg, ms) in topForDay) {
+            val mins = (ms / 60_000L).toInt()
+            if (mins < 1) continue
+            val ai: ApplicationInfo? = try { pm.getApplicationInfo(pkg, 0) } catch (_: Exception) { null }
+            val label = try {
+              if (ai != null) pm.getApplicationLabel(ai).toString() else pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            } catch (_: Exception) {
+              pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            }
+            val lp = pkg.lowercase()
+            val osCat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ai != null) ai.category else -1
+            val cat = when {
+              lp.contains("chrome") || lp.contains("brave") || lp.contains("firefox") || lp.contains("browser") -> "Browser"
+              osCat == ApplicationInfo.CATEGORY_GAME || lp.contains("game") || lp.contains("pubg") || lp.contains("bgmi") -> "Games"
+              osCat == ApplicationInfo.CATEGORY_SOCIAL || lp.contains("instagram") || lp.contains("facebook") ||
+                lp.contains("twitter") || lp.contains("snapchat") || lp.contains("whatsapp") ||
+                lp.contains("youtube") || lp.contains("reddit") || lp.contains("discord") || lp.contains("telegram") -> "Social"
+              lp.contains("netflix") || lp.contains("spotify") -> "Entertainment"
+              else -> "Other"
+            }
+            outList.add(
+              mapOf(
+                "date" to dateStr,
+                "appName" to label,
+                "packageName" to pkg,
+                "category" to cat,
+                "totalMinutes" to mins
+              )
+            )
+          }
+        }
+        promise.resolve(outList)
+      } catch (_: Exception) {
+        promise.resolve(emptyList<Map<String, Any>>())
+      }
+    }
+
     // Point 8: Calculate the longest continuous Social Media usage time window (e.g. "12 AM – 5 AM")
     AsyncFunction("getPeakSocialUsageWindow") { promise: Promise ->
       val ctx = appContext.reactContext

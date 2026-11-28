@@ -332,6 +332,26 @@ export function requestPhoneNumberHint(): void {
   }
 }
 
+export interface DailyUsageBreakdownItem {
+  date: string; // "YYYY-MM-DD"
+  appName: string;
+  packageName: string;
+  category: string;
+  totalMinutes: number;
+}
+
+export async function getDailyUsageBreakdown(days: number = 7): Promise<DailyUsageBreakdownItem[]> {
+  if (!isAndroid || !UsageStatsNative || typeof UsageStatsNative.getDailyUsageBreakdown !== "function") {
+    return [];
+  }
+  try {
+    const res = await UsageStatsNative.getDailyUsageBreakdown(days);
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface InstalledAppInfo {
   appName: string;
   packageName: string;

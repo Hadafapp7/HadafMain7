@@ -5,6 +5,7 @@ import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -187,23 +188,47 @@ export default function SubscriptionScreen() {
       ? `${annual?.priceString ?? ""}/YR`
       : `${sub.priceLabel}/MO`;
 
+  const [purchaseStage, setPurchaseStage] = useState<"idle" | "processing" | "success">("idle");
+  const proCheckScale = useSharedValue(0);
+  const proPulseScale = useSharedValue(0.6);
+  const proPulseOpacity = useSharedValue(0);
+
+  useEffect(() => {
+    if (purchaseStage === "success") {
+      proCheckScale.value = 0;
+      proPulseScale.value = 0.6;
+      proPulseOpacity.value = 0.85;
+      proCheckScale.value = withSpring(1, { damping: 8, stiffness: 180 });
+      proPulseScale.value = withTiming(1.65, { duration: 950, easing: Easing.out(Easing.cubic) });
+      proPulseOpacity.value = withTiming(0, { duration: 950 });
+    }
+  }, [purchaseStage]);
+
+  const proCheckAnim = useAnimatedStyle(() => ({
+    transform: [{ scale: proCheckScale.value }],
+  }));
+  const proPulseAnim = useAnimatedStyle(() => ({
+    transform: [{ scale: proPulseScale.value }],
+    opacity: proPulseOpacity.value,
+  }));
+
   const onUpgrade = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setPurchaseStage("processing");
     const result = await sub.purchase(activePeriod);
     if (result.success) {
-      dialog.show({
-        title: "You're Pro!",
-        message: "Thank you - every feature is now unlocked.",
-        tone: "success",
-        actions: [{ text: "Let's go", style: "primary", onPress: () => router.back() }],
-      });
-    } else if (!result.cancelled) {
-      dialog.show({
-        title: "Purchase not completed",
-        message: result.error ?? "Something went wrong. You haven't been charged.",
-        tone: "danger",
-        actions: [{ text: "OK", style: "primary" }],
-      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setPurchaseStage("success");
+    } else {
+      setPurchaseStage("idle");
+      if (!result.cancelled) {
+        dialog.show({
+          title: "Purchase not completed",
+          message: result.error ?? "Something went wrong. You haven't been charged.",
+          tone: "danger",
+          actions: [{ text: "OK", style: "primary" }],
+        });
+      }
     }
   };
 
@@ -408,6 +433,162 @@ export default function SubscriptionScreen() {
           </Animated.View>
         )}
       </ScrollView>
+
+      {/* Swiggy/Zomato-style Payment Processing + Savage Welcome to Pro Popup */}
+      <Modal visible={purchaseStage !== "idle"} transparent animationType="fade">
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.8)",
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: 24,
+          }}
+        >
+          {purchaseStage === "processing" ? (
+            <View
+              style={{
+                width: "100%",
+                maxWidth: 330,
+                backgroundColor: "#0a0a0c",
+                borderRadius: 28,
+                paddingVertical: 34,
+                paddingHorizontal: 24,
+                alignItems: "center",
+                gap: 14,
+                borderWidth: 1.5,
+                borderColor: "rgba(255,255,255,0.14)",
+              }}
+            >
+              <View
+                style={{
+                  width: 78,
+                  height: 78,
+                  borderRadius: 39,
+                  backgroundColor: "rgba(34,197,94,0.12)",
+                  borderWidth: 2,
+                  borderColor: "rgba(34,197,94,0.35)",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <ActivityIndicator size="large" color="#22c55e" />
+              </View>
+              <Text style={{ color: "#4ade80", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.6 }}>
+                PAYMENT PROCESSING
+              </Text>
+              <Text style={{ color: "#ffffff", fontSize: 20, fontFamily: "Inter_700Bold", textAlign: "center" }}>
+                Securing Hadaf Pro...
+              </Text>
+              <Text style={{ color: "rgba(255,255,255,0.65)", fontSize: 13, fontFamily: "Inter_400Regular", textAlign: "center", lineHeight: 19 }}>
+                Confirming your subscription. Do not close the app.
+              </Text>
+            </View>
+          ) : (
+            <View
+              style={{
+                width: "100%",
+                maxWidth: 340,
+                backgroundColor: "#0a0a0c",
+                borderRadius: 28,
+                paddingVertical: 30,
+                paddingHorizontal: 24,
+                alignItems: "center",
+                borderWidth: 1.5,
+                borderColor: "rgba(34, 197, 94, 0.5)",
+              }}
+            >
+              <View style={{ width: 112, height: 112, alignItems: "center", justifyContent: "center" }}>
+                <Animated.View
+                  style={[
+                    {
+                      position: "absolute",
+                      width: 96,
+                      height: 96,
+                      borderRadius: 48,
+                      borderWidth: 3,
+                      borderColor: "#22c55e",
+                    },
+                    proPulseAnim,
+                  ]}
+                />
+                <Animated.View
+                  style={[
+                    {
+                      width: 84,
+                      height: 84,
+                      borderRadius: 42,
+                      backgroundColor: "#22c55e",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderWidth: 4,
+                      borderColor: "#052e16",
+                    },
+                    proCheckAnim,
+                  ]}
+                >
+                  <MaterialIcons name="check" size={46} color="#000000" />
+                </Animated.View>
+              </View>
+
+              <View
+                style={{
+                  marginTop: 12,
+                  backgroundColor: "rgba(34, 197, 94, 0.16)",
+                  paddingHorizontal: 12,
+                  paddingVertical: 5,
+                  borderRadius: 999,
+                }}
+              >
+                <Text style={{ color: "#4ade80", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.4 }}>
+                  PAYMENT CONFIRMED · PRO ACTIVE
+                </Text>
+              </View>
+
+              <Text style={{ color: "#ffffff", fontSize: 23, fontFamily: "Inter_700Bold", textAlign: "center", marginTop: 12 }}>
+                Welcome to Pro Plan
+              </Text>
+
+              <View
+                style={{
+                  marginTop: 14,
+                  backgroundColor: "rgba(255,255,255,0.06)",
+                  borderRadius: 16,
+                  padding: 14,
+                  borderWidth: 1,
+                  borderColor: "rgba(255,255,255,0.1)",
+                }}
+              >
+                <Text style={{ color: "rgba(255,255,255,0.88)", fontSize: 13, fontFamily: "Inter_500Medium", textAlign: "center", lineHeight: 20 }}>
+                  No more excuses. No more limits. You just paid to hold yourself accountable — now drop the cheap dopamine, lock in, and prove you didn't waste your money.
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                style={{
+                  marginTop: 20,
+                  width: "100%",
+                  backgroundColor: "#22c55e",
+                  borderRadius: 999,
+                  height: 50,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+                activeOpacity={0.85}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                  setPurchaseStage("idle");
+                  router.back();
+                }}
+              >
+                <Text style={{ color: "#000000", fontSize: 13, fontFamily: "Inter_700Bold", letterSpacing: 1.2 }}>
+                  LET'S DOMINATE
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 }
