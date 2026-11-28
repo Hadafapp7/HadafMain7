@@ -279,11 +279,13 @@ interface Top5AppStat {
   appName: string;
   category: string;
   totalMinutes: number;
+  /** Daily average minutes across active days in the selected range (never cumulative multi-day totals) */
+  dailyAvgMinutes: number;
   sharePct: number;
   color: string;
   bgColor: string;
   lightColor: string;
-  /** Per-slot minutes corresponding to the X-axis slots (Mon..Sun for WEEK, Jan..Dec for MONTH, Years for YEAR) */
+  /** Per-slot daily minutes (exact day in WEEK; daily average per month/year in MONTH/YEAR) */
   slotMinutes: number[];
 }
 
@@ -373,10 +375,18 @@ function buildTop5AppsForRange(
     }
   }
 
+  const uniqueDaysInRange = new Set<string>();
+  const uniqueDaysPerSlot = new Map<string, Set<string>>();
   const totalsByApp = new Map<string, { appName: string; category: string; totalMinutes: number; bySlot: Map<string, number> }>();
   for (const item of perAppDay.values()) {
     const slotKey = range === "WEEK" ? item.dayKey : range === "MONTH" ? item.monthKey : item.yearKey;
     if (!slots.some((s) => s.key === slotKey)) continue;
+    if (item.mins > 0) {
+      uniqueDaysInRange.add(item.dayKey);
+      const slotDays = uniqueDaysPerSlot.get(slotKey) ?? new Set<string>();
+      slotDays.add(item.dayKey);
+      uniqueDaysPerSlot.set(slotKey, slotDays);
+    }
     const k = item.appName.toLowerCase();
     const cur = totalsByApp.get(k) ?? {
       appName: item.appName,
@@ -389,20 +399,24 @@ function buildTop5AppsForRange(
     totalsByApp.set(k, cur);
   }
 
+  let fallbackDivisor = Math.max(1, uniqueDaysInRange.size);
+
   // 2. Only fall back to aggregated native stats if we have ZERO per-day entries for the range
-  // (Never dump a 7-day total onto today's single bar!)
+  // Convert aggregated totals to daily averages so we never show giant multi-day sums
   const nativeSource = range === "WEEK" ? nativeWeekly : nativeMonthly;
   const currentSlotKey = slots.find((s) => s.isCurrent)?.key ?? slots[slots.length - 1]?.key;
   if (totalsByApp.size === 0) {
+    fallbackDivisor = range === "WEEK" ? 7 : 30;
     for (const n of nativeSource) {
       if (isNoiseApp(n.appName) || n.totalMinutes <= 0) continue;
+      const dailyEst = Math.max(1, Math.round(n.totalMinutes / fallbackDivisor));
       const k = n.appName.toLowerCase();
       const bySlot = new Map<string, number>();
-      if (currentSlotKey) bySlot.set(currentSlotKey, n.totalMinutes);
+      if (currentSlotKey) bySlot.set(currentSlotKey, dailyEst);
       totalsByApp.set(k, {
         appName: n.appName,
         category: n.category || "Other",
-        totalMinutes: n.totalMinutes,
+        totalMinutes: dailyEst * fallbackDivisor,
         bySlot,
       });
     }
@@ -410,14 +424,16 @@ function buildTop5AppsForRange(
 
   // 3. Fallback to summary if still empty
   if (totalsByApp.size === 0 && summary.length > 0) {
+    fallbackDivisor = range === "WEEK" ? 7 : 30;
     for (const s of summary) {
       if (isNoiseApp(s.appName) || s.totalMinutes <= 0) continue;
+      const dailyEst = Math.max(1, Math.round(s.totalMinutes / fallbackDivisor));
       const bySlot = new Map<string, number>();
-      if (currentSlotKey) bySlot.set(currentSlotKey, s.totalMinutes);
+      if (currentSlotKey) bySlot.set(currentSlotKey, dailyEst);
       totalsByApp.set(s.appName.toLowerCase(), {
         appName: s.appName,
         category: s.category || "Other",
-        totalMinutes: s.totalMinutes,
+        totalMinutes: dailyEst * fallbackDivisor,
         bySlot,
       });
     }
@@ -432,15 +448,23 @@ function buildTop5AppsForRange(
 
   const apps: Top5AppStat[] = top5.map((a, idx) => {
     const palette = TOP5_COLORS[idx % TOP5_COLORS.length];
+    const dailyAvgMinutes = Math.max(1, Math.round(a.totalMinutes / fallbackDivisor));
     return {
       appName: a.appName,
       category: a.category,
       totalMinutes: a.totalMinutes,
+      dailyAvgMinutes,
       sharePct: Math.max(1, Math.round((a.totalMinutes / sumTop5) * 100)),
       color: palette.main,
       bgColor: palette.bg,
       lightColor: palette.light,
-      slotMinutes: slots.map((s) => a.bySlot.get(s.key) ?? 0),
+      slotMinutes: slots.map((s) => {
+        const raw = a.bySlot.get(s.key) ?? 0;
+        if (raw <= 0) return 0;
+        if (range === "WEEK") return Math.round(raw);
+        const daysInSlot = Math.max(1, uniqueDaysPerSlot.get(s.key)?.size ?? 1);
+        return Math.round(raw / daysInSlot);
+      }),
     };
   });
 
@@ -504,6 +528,12 @@ function ColorfulTop5AppsChartCard({
   const colors = useColors();
   const { slots, apps: top5 } = chartData;
   const chartH = 128;
+  const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
+
+  // Reset selected slot when range changes
+  useEffect(() => {
+    setSelectedSlotIdx(null);
+  }, [range]);
 
   const maxSlotMinutes = useMemo(() => {
     let m = 1;
@@ -515,13 +545,48 @@ function ColorfulTop5AppsChartCard({
     return m;
   }, [top5]);
 
+  const yAxisLabels = useMemo(() => {
+    const topLabel = formatMinutes(maxSlotMinutes);
+    const midLabel = formatMinutes(Math.max(1, Math.round(maxSlotMinutes / 2)));
+    return [topLabel, midLabel, "0m"];
+  }, [maxSlotMinutes]);
+
+  const selectedSlot = selectedSlotIdx !== null ? slots[selectedSlotIdx] ?? null : null;
+
+  // Compute displayed daily minutes & share for each app (either selected day or daily average)
+  const displayedApps = useMemo(() => {
+    if (selectedSlotIdx === null) {
+      return top5.map((app) => ({
+        ...app,
+        displayMinutes: app.dailyAvgMinutes,
+        displaySharePct: app.sharePct,
+        isAverage: true,
+      }));
+    }
+    const daySum = Math.max(
+      1,
+      top5.reduce((acc, app) => acc + (app.slotMinutes[selectedSlotIdx] ?? 0), 0)
+    );
+    return top5.map((app) => {
+      const m = app.slotMinutes[selectedSlotIdx] ?? 0;
+      return {
+        ...app,
+        displayMinutes: m,
+        displaySharePct: m > 0 ? Math.max(1, Math.round((m / daySum) * 100)) : 0,
+        isAverage: false,
+      };
+    });
+  }, [top5, selectedSlotIdx]);
+
   return (
     <View style={[styles.chartCard, { backgroundColor: colors.card }]}>
       {/* Header + Weekly / Monthly / Yearly switcher */}
       <View style={styles.chartHeader}>
         <View style={{ flex: 1, paddingRight: 8 }}>
           <Text style={[styles.chartSubLabel, { color: colors.outline }]}>
-            TOP 5 MOST USED · {range}
+            {selectedSlot
+              ? `DAILY USAGE · ${selectedSlot.label.toUpperCase()}`
+              : `DAILY AVG · ${range}`}
           </Text>
           <Text style={[styles.chartTitle, { color: colors.onSurface }]}>
             App Usage Chart
@@ -554,41 +619,118 @@ function ColorfulTop5AppsChartCard({
         <EmptyChart colors={colors} />
       ) : (
         <>
-          {/* Thin-Line Interval Chart (Mon, Tue, Wed, Thu, Fri, Sat, Sun in WEEK; Jan..Dec in MONTH; Years in YEAR) */}
+          {/* Thin-Line Daily Usage Chart with Y-Axis scale + tappable day/month/year columns */}
           <View style={styles.colorVerticalChartBox}>
-            <View style={styles.thinSlotColsRow}>
-              {slots.map((slot, slotIdx) => (
-                <View key={slot.key} style={styles.thinSlotCol}>
-                  <View style={[styles.thinLinesGroup, { height: chartH }]}>
-                    {top5.map((app, appIdx) => (
-                      <AnimatedThinLineBar
-                        key={`${app.appName}-${slot.key}-${animKey}`}
-                        minutes={app.slotMinutes[slotIdx] ?? 0}
-                        maxSlotMinutes={maxSlotMinutes}
-                        color={app.color}
-                        chartH={chartH}
-                        delay={80 + slotIdx * 35 + appIdx * 20}
-                        animKey={animKey}
-                      />
-                    ))}
-                  </View>
+            <View style={{ flexDirection: "row", alignItems: "flex-end" }}>
+              {/* Left Y-axis daily scale so bar heights are immediately understandable */}
+              <View
+                style={{
+                  height: chartH,
+                  justifyContent: "space-between",
+                  paddingRight: 6,
+                  marginBottom: 20,
+                  alignItems: "flex-end",
+                  minWidth: 34,
+                }}
+              >
+                {yAxisLabels.map((lbl, idx) => (
                   <Text
-                    style={[
-                      styles.thinSlotLabel,
-                      slot.isCurrent && styles.thinSlotLabelCurrent,
-                    ]}
+                    key={idx}
+                    style={{
+                      fontSize: 9,
+                      fontFamily: "Inter_600SemiBold",
+                      color: "#94a3b8",
+                    }}
                     numberOfLines={1}
                   >
-                    {slot.label}
+                    {lbl}
                   </Text>
-                </View>
-              ))}
+                ))}
+              </View>
+
+              <View style={[styles.thinSlotColsRow, { flex: 1 }]}>
+                {slots.map((slot, slotIdx) => {
+                  const isSelected = selectedSlotIdx === slotIdx;
+                  return (
+                    <TouchableOpacity
+                      key={slot.key}
+                      style={[
+                        styles.thinSlotCol,
+                        isSelected && {
+                          backgroundColor: "rgba(17, 24, 39, 0.06)",
+                          borderRadius: 10,
+                          paddingVertical: 3,
+                        },
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setSelectedSlotIdx((prev) => (prev === slotIdx ? null : slotIdx));
+                      }}
+                    >
+                      <View style={[styles.thinLinesGroup, { height: chartH }]}>
+                        {top5.map((app, appIdx) => (
+                          <AnimatedThinLineBar
+                            key={`${app.appName}-${slot.key}-${animKey}`}
+                            minutes={app.slotMinutes[slotIdx] ?? 0}
+                            maxSlotMinutes={maxSlotMinutes}
+                            color={app.color}
+                            chartH={chartH}
+                            delay={80 + slotIdx * 35 + appIdx * 20}
+                            animKey={animKey}
+                          />
+                        ))}
+                      </View>
+                      <Text
+                        style={[
+                          styles.thinSlotLabel,
+                          (slot.isCurrent || isSelected) && styles.thinSlotLabelCurrent,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {slot.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
           </View>
 
-          {/* Compact Monochrome-Friendly Top 5 Legend Rows */}
+          {/* Context helper row so user knows numbers are daily usage & columns are tappable */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 2,
+              marginTop: -2,
+              marginBottom: 4,
+            }}
+          >
+            <Text style={{ fontSize: 10, fontFamily: "Inter_600SemiBold", color: "#64748b" }}>
+              {selectedSlot
+                ? `${selectedSlot.label} daily breakdown`
+                : `Daily average · Tap a ${range === "WEEK" ? "day" : range === "MONTH" ? "month" : "year"} bar`}
+            </Text>
+            {selectedSlot && (
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setSelectedSlotIdx(null);
+                }}
+                hitSlop={8}
+              >
+                <Text style={{ fontSize: 10, fontFamily: "Inter_700Bold", color: "#111827" }}>
+                  Show Avg/Day
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Compact Monochrome-Friendly Top 5 Legend Rows (Daily Values) */}
           <View style={{ gap: 8, marginTop: 2 }}>
-            {top5.map((item) => (
+            {displayedApps.map((item) => (
               <View
                 key={item.appName}
                 style={[
@@ -603,12 +745,16 @@ function ColorfulTop5AppsChartCard({
                     {item.appName}
                   </Text>
                   <Text style={{ fontSize: 10, fontFamily: "Inter_600SemiBold", color: "#64748b", letterSpacing: 0.6 }}>
-                    {(item.category || "OTHER").toUpperCase()} · {item.sharePct}% SHARE
+                    {(item.category || "OTHER").toUpperCase()} · {item.displaySharePct}% SHARE
                   </Text>
                 </View>
                 <View style={[styles.colorTimeBadge, { backgroundColor: item.color }]}>
                   <Text style={styles.colorTimeBadgeText}>
-                    {formatMinutes(item.totalMinutes)}
+                    {item.displayMinutes > 0
+                      ? item.isAverage
+                        ? `${formatMinutes(item.displayMinutes)}/day`
+                        : formatMinutes(item.displayMinutes)
+                      : "0m"}
                   </Text>
                 </View>
               </View>

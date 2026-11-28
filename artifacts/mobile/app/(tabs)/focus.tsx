@@ -229,43 +229,31 @@ function FocusDrumCol({
   onSelect: (v: string) => void;
   width?: number;
 }) {
-  const scrollRef = useRef<ScrollView>(null);
-  const lastIdxRef = useRef<number>(0);
-  const dragStartIdxRef = useRef<number>(0);
-  const isUserScrollingRef = useRef<boolean>(false);
+  const scrollRef = useRef<Animated.ScrollView>(null);
+  const lastIdxRef = useRef<number>(-1);
 
-  // Only programmatically scroll when the modal opens or a suggestion chip is tapped (NEVER during user scroll!)
+  // Programmatically scroll only when modal opens or a suggestion chip is tapped
   useEffect(() => {
     const idx = items.indexOf(selected);
-    if (idx >= 0 && !isUserScrollingRef.current) {
+    if (idx >= 0) {
       lastIdxRef.current = idx;
-      dragStartIdxRef.current = idx;
       const t = setTimeout(() => {
-        scrollRef.current?.scrollTo({ y: idx * FOCUS_WHEEL_H, animated: false });
-      }, 40);
+        (scrollRef.current as any)?.scrollTo({ y: idx * FOCUS_WHEEL_H, animated: false });
+      }, 60);
       return () => clearTimeout(t);
     }
   }, [syncToken]);
 
-  const commitOffset = useCallback(
-    (rawY: number, clampSwipe: boolean) => {
-      const rawIdx = Math.round(rawY / FOCUS_WHEEL_H);
-      let targetIdx = Math.max(0, Math.min(items.length - 1, rawIdx));
-      // Smooth swipe cap: at most 5 units per swipe so it never flies to infinity!
-      if (clampSwipe) {
-        const minAllowed = Math.max(0, dragStartIdxRef.current - 5);
-        const maxAllowed = Math.min(items.length - 1, dragStartIdxRef.current + 5);
-        if (targetIdx < minAllowed || targetIdx > maxAllowed) {
-          targetIdx = Math.max(minAllowed, Math.min(maxAllowed, targetIdx));
-          scrollRef.current?.scrollTo({ y: targetIdx * FOCUS_WHEEL_H, animated: true });
-        }
-      }
-      if (targetIdx !== lastIdxRef.current) {
-        lastIdxRef.current = targetIdx;
+  const handleScrollChange = useCallback(
+    (e: any) => {
+      const offsetY = e.nativeEvent.contentOffset.y;
+      const idx = Math.round(offsetY / FOCUS_WHEEL_H);
+      const clamped = Math.max(0, Math.min(items.length - 1, idx));
+      if (clamped !== lastIdxRef.current) {
+        lastIdxRef.current = clamped;
         Haptics.selectionAsync();
-        onSelect(items[targetIdx]);
+        onSelect(items[clamped]);
       }
-      isUserScrollingRef.current = false;
     },
     [items, onSelect]
   );
@@ -287,42 +275,28 @@ function FocusDrumCol({
           borderRadius: 10,
         }}
       />
-      <ScrollView
-        ref={scrollRef}
-        nestedScrollEnabled
-        bounces={false}
-        overScrollMode="never"
+      <Animated.ScrollView
+        ref={scrollRef as any}
+        nestedScrollEnabled={true}
         snapToInterval={FOCUS_WHEEL_H}
         snapToAlignment="start"
-        decelerationRate={0.9}
+        decelerationRate="fast"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingVertical: FOCUS_WHEEL_H }}
-        onScrollBeginDrag={(e) => {
-          isUserScrollingRef.current = true;
-          const idx = Math.round(e.nativeEvent.contentOffset.y / FOCUS_WHEEL_H);
-          dragStartIdxRef.current = Math.max(0, Math.min(items.length - 1, idx));
-        }}
-        onScrollEndDrag={(e) => {
-          const vy = Math.abs(e.nativeEvent.velocity?.y ?? 0);
-          if (vy < 0.15) {
-            commitOffset(e.nativeEvent.contentOffset.y, false);
-          }
-        }}
-        onMomentumScrollEnd={(e) => {
-          commitOffset(e.nativeEvent.contentOffset.y, true);
-        }}
+        onScroll={handleScrollChange}
+        onMomentumScrollEnd={handleScrollChange}
+        onScrollEndDrag={handleScrollChange}
+        scrollEventThrottle={16}
       >
         {items.map((item, i) => {
           const isSel = item === selected;
           return (
             <TouchableOpacity
-              key={item}
+              key={i}
               style={{ height: FOCUS_WHEEL_H, alignItems: "center", justifyContent: "center" }}
               onPress={() => {
-                isUserScrollingRef.current = false;
                 lastIdxRef.current = i;
-                dragStartIdxRef.current = i;
-                scrollRef.current?.scrollTo({ y: i * FOCUS_WHEEL_H, animated: true });
+                (scrollRef.current as any)?.scrollTo({ y: i * FOCUS_WHEEL_H, animated: true });
                 Haptics.selectionAsync();
                 onSelect(item);
               }}
@@ -340,7 +314,7 @@ function FocusDrumCol({
             </TouchableOpacity>
           );
         })}
-      </ScrollView>
+      </Animated.ScrollView>
     </View>
   );
 }
