@@ -194,11 +194,33 @@ export interface ScheduledBlockWindow {
 }
 
 /**
- * True when this binary can enforce blocking windows on its own (Android accessibility service),
- * even while the Hadaf app process is not running. Older binaries return false.
+ * True when this binary can enforce blocking windows on its own
+ * (Android AccessibilityService or iOS DeviceActivityCenter),
+ * even while the Hadaf app process is not running.
  */
 export const isScheduledBlockingSupported: boolean =
-  isAndroid && !!AppBlockerNative && typeof AppBlockerNative.setScheduledBlocks === "function";
+  isNative && !!AppBlockerNative && typeof AppBlockerNative.setScheduledBlocks === "function";
+
+/**
+ * iOS-only: Opens Apple's native Screen Time FamilyActivityPicker sheet so the user
+ * can choose which apps/categories Hadaf should shield during Focus & Goal sessions.
+ */
+export async function presentIOSAppPicker(): Promise<{
+  appCount?: number;
+  categoryCount?: number;
+  webDomainCount?: number;
+  cancelled?: boolean;
+} | null> {
+  if (!isIOS || !AppBlockerNative || typeof AppBlockerNative.presentAppPicker !== "function") {
+    return null;
+  }
+  try {
+    return await AppBlockerNative.presentAppPicker();
+  } catch (e) {
+    console.warn("[HadafNative] presentIOSAppPicker failed:", e);
+    return null;
+  }
+}
 
 /**
  * Replace the full list of scheduled blocking windows. Pass an empty array to clear everything.
@@ -341,7 +363,7 @@ export interface DailyUsageBreakdownItem {
 }
 
 export async function getDailyUsageBreakdown(days: number = 7): Promise<DailyUsageBreakdownItem[]> {
-  if (!isAndroid || !UsageStatsNative || typeof UsageStatsNative.getDailyUsageBreakdown !== "function") {
+  if (!isNative || !UsageStatsNative || typeof UsageStatsNative.getDailyUsageBreakdown !== "function") {
     return [];
   }
   try {
@@ -359,7 +381,7 @@ export interface InstalledAppInfo {
 }
 
 export async function getInstalledDeviceApps(): Promise<InstalledAppInfo[]> {
-  if (!isAndroid || !UsageStatsNative || typeof UsageStatsNative.getInstalledApps !== "function") {
+  if (!isNative || !UsageStatsNative || typeof UsageStatsNative.getInstalledApps !== "function") {
     return [];
   }
   try {
@@ -371,7 +393,7 @@ export async function getInstalledDeviceApps(): Promise<InstalledAppInfo[]> {
 }
 
 export async function getPeakSocialUsageWindow(): Promise<{ label: string; durationMinutes: number } | null> {
-  if (!isAndroid || !UsageStatsNative || typeof UsageStatsNative.getPeakSocialUsageWindow !== "function") {
+  if (!isNative || !UsageStatsNative || typeof UsageStatsNative.getPeakSocialUsageWindow !== "function") {
     return null;
   }
   try {

@@ -1,7 +1,10 @@
 {
   "platforms": ["ios", "android"],
   "ios": {
-    "modules": ["HadafNativeModule"]
+    "modules": [
+      "HadafUsageStatsModule",
+      "HadafAppBlockerModule"
+    ]
   },
   "android": {
     "modules": [

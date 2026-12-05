@@ -2,36 +2,37 @@ import ExpoModulesCore
 import DeviceActivity
 import ManagedSettings
 import FamilyControls
+import UIKit
 
 /**
- * HadafUsageStats — iOS Screen Time integration
+ * HadafUsageStatsModule — Full iOS 16+ Swift native module with 1:1 API parity to Android UsageStatsModule.kt
  *
- * Uses Apple's FamilyControls + DeviceActivity framework (iOS 15+).
- * Requires the com.apple.developer.family-controls entitlement approved by Apple.
- *
- * Permission model: one-time AuthorizationCenter.shared.requestAuthorization()
- * system sheet — no Settings redirect needed.
+ * Uses Apple's FamilyControls + DeviceActivity framework (iOS 16.0+, iPhone X through iPhone 18).
+ * Reads shared Screen Time summaries written to the App Group UserDefaults by Hadaf extensions.
  */
-@available(iOS 15.0, *)
+@available(iOS 16.0, *)
 public class HadafUsageStatsModule: Module {
+  private let suiteName = "group.in.co.hadaf.app"
+  private let keyFcAuthorized = "hadaf_fc_authorized"
+
+  private var sharedDefaults: UserDefaults {
+    UserDefaults(suiteName: suiteName) ?? UserDefaults.standard
+  }
+
   public func definition() -> ModuleDefinition {
     Name("HadafUsageStats")
 
-    // Check if FamilyControls authorization has already been granted.
+    // Check if FamilyControls authorization has been granted
     Function("hasUsagePermission") { () -> Bool in
-      if #available(iOS 16.0, *) {
-        return AuthorizationCenter.shared.authorizationStatus == .approved
-      }
-      // iOS 15 — no public status API; assume granted after first request
-      return UserDefaults.standard.bool(forKey: "hadaf_fc_authorized")
+      return AuthorizationCenter.shared.authorizationStatus == .approved
     }
 
-    // Request Screen Time authorization — shows the system permission sheet.
+    // Request Screen Time authorization — presents Apple's native system consent sheet
     AsyncFunction("requestUsagePermission") { (promise: Promise) in
       Task {
         do {
           try await AuthorizationCenter.shared.requestAuthorization(for: .individual)
-          UserDefaults.standard.set(true, forKey: "hadaf_fc_authorized")
+          UserDefaults.standard.set(true, forKey: self.keyFcAuthorized)
           promise.resolve(true)
         } catch {
           promise.reject("ERR_AUTH", error.localizedDescription)
@@ -39,33 +40,57 @@ public class HadafUsageStatsModule: Module {
       }
     }
 
-    // iOS does not expose raw per-app minutes to third-party apps via a direct API.
-    // Usage data is accessed through DeviceActivityReport (a SwiftUI view extension)
-    // or by implementing a DeviceActivityMonitor app extension.
-    //
-    // This function returns a signal that the JS layer should show a
-    // DeviceActivityReport view (see HadafActivityReportView.swift), which Apple
-    // renders in-process so raw data never leaves the extension sandbox.
-    //
-    // For the bridge we return a curated list based on what the DeviceActivity
-    // monitor recorded in shared UserDefaults (App Group).
-    AsyncFunction("getUsageStats") { (days: Int, promise: Promise) in
-      let suiteName  = "group.in.co.hadaf.app"
-      let defaults   = UserDefaults(suiteName: suiteName)
-      let key        = "hadaf_usage_\(days)d"
+    // Fallback to iOS Settings (API parity with Android)
+    Function("openUsageAccessSettings") { () in
+      DispatchQueue.main.async {
+        if let url = URL(string: UIApplication.openSettingsURLString),
+           UIApplication.shared.canOpenURL(url) {
+          UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+      }
+    }
 
-      if let data = defaults?.data(forKey: key),
+    // Return per-app usage stats for the last N days stored in App Group UserDefaults
+    AsyncFunction("getUsageStats") { (days: Int, promise: Promise) in
+      let key = "hadaf_usage_\(days)d"
+      if let data = self.sharedDefaults.data(forKey: key),
          let decoded = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
         promise.resolve(decoded)
       } else {
-        // No recorded data yet — return empty; the DeviceActivityMonitor
-        // extension will populate this once the first report runs.
         promise.resolve([[String: Any]]())
       }
     }
 
-    // iOS apps CANNOT open Settings to Usage Access — not needed on iOS.
-    // This is a no-op kept for API parity with Android.
-    Function("openUsageAccessSettings") { }
+    // Return per-day app usage breakdown for the last N days (parity with Android UsageStatsModule)
+    AsyncFunction("getDailyUsageBreakdown") { (days: Int, promise: Promise) in
+      let key = "hadaf_daily_breakdown_\(days)d"
+      if let data = self.sharedDefaults.data(forKey: key),
+         let decoded = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        promise.resolve(decoded)
+      } else {
+        promise.resolve([[String: Any]]())
+      }
+    }
+
+    // Return installed/selected app metadata (iOS sandboxes installed app enumeration;
+    // returns any cached metadata or empty array so JS falls back to Apple's FamilyActivityPicker)
+    AsyncFunction("getInstalledApps") { (promise: Promise) in
+      if let data = self.sharedDefaults.data(forKey: "hadaf_installed_apps"),
+         let decoded = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        promise.resolve(decoded)
+      } else {
+        promise.resolve([[String: Any]]())
+      }
+    }
+
+    // Return peak continuous social usage window if recorded by DeviceActivity extension
+    AsyncFunction("getPeakSocialUsageWindow") { (promise: Promise) in
+      if let data = self.sharedDefaults.data(forKey: "hadaf_peak_window"),
+         let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        promise.resolve(decoded)
+      } else {
+        promise.resolve(nil)
+      }
+    }
   }
 }

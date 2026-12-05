@@ -16,14 +16,15 @@ module.exports = ({ config }) => ({
   ios: {
     supportsTablet: false,
     bundleIdentifier: "in.co.hadaf.app",
+    buildNumber: config.ios?.buildNumber || "1",
     infoPlist: {
-      NSHealthShareUsageDescription:
-        "Hadaf uses Screen Time data to show your most used apps.",
-      NSHealthUpdateUsageDescription:
-        "Hadaf uses Screen Time data to help you focus.",
+      ITSAppUsesNonExemptEncryption: false,
+      NSFamilyControlsUsageDescription:
+        "Hadaf uses Screen Time to show your most-used apps and block distracting apps during focus sessions.",
     },
     entitlements: {
       "com.apple.developer.family-controls": true,
+      "com.apple.security.application-groups": ["group.in.co.hadaf.app"],
     },
   },
   android: {
@@ -64,6 +65,9 @@ module.exports = ({ config }) => ({
     [
       "expo-build-properties",
       {
+        ios: {
+          deploymentTarget: "16.0",
+        },
         android: {
           packagingOptions: {
             exclude: ["META-INF/versions/9/OSGI-INF/MANIFEST.MF"],

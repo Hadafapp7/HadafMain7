@@ -15,7 +15,9 @@
         "gradleCommand": ":app:assembleDebug"
       },
       "ios": {
-        "simulator": false
+        "image": "latest",
+        "simulator": false,
+        "credentialsSource": "remote"
       },
       "env": {
         "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_test_Y29oZXJlbnQtdG91Y2FuLTUyLmNsZXJrLmFjY291bnRzLmRldiQ",
@@ -26,11 +28,16 @@
     },
     "preview": {
       "node": "22.13.0",
-      "credentialsSource": "local",
       "distribution": "internal",
       "android": {
+        "credentialsSource": "local",
         "image": "latest",
         "buildType": "apk"
+      },
+      "ios": {
+        "credentialsSource": "remote",
+        "image": "latest",
+        "simulator": false
       },
       "env": {
         "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsuaGFkYWYuY28uaW4k",
@@ -41,11 +48,16 @@
     },
     "production": {
       "node": "22.13.0",
-      "credentialsSource": "local",
       "autoIncrement": true,
       "android": {
+        "credentialsSource": "local",
         "image": "latest",
         "buildType": "app-bundle"
+      },
+      "ios": {
+        "credentialsSource": "remote",
+        "image": "latest",
+        "simulator": false
       },
       "env": {
         "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsuaGFkYWYuY28uaW4k",
@@ -59,7 +71,8 @@
     "production": {
       "android": {
         "track": "internal"
-      }
+      },
+      "ios": {}
     }
   }
 }
