@@ -417,3 +417,133 @@ export function isNativeNetworkConnected(): boolean | null {
     return null;
   }
 }
+
+// ── Notification Blocker (NotificationListenerService) ────────────────────
+
+export function hasNotificationListenerPermission(): boolean {
+  if (!isAndroid || !AppBlockerNative || typeof AppBlockerNative.hasNotificationListenerPermission !== "function") {
+    return true;
+  }
+  try {
+    return Boolean(AppBlockerNative.hasNotificationListenerPermission());
+  } catch {
+    return false;
+  }
+}
+
+export function openNotificationListenerSettings(): void {
+  if (!isAndroid || !AppBlockerNative || typeof AppBlockerNative.openNotificationListenerSettings !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.openNotificationListenerSettings();
+  } catch {}
+}
+
+// ── Penalty Timer & Continuous Live DoomScore ─────────────────────────────
+
+export interface NativePenaltyStatus {
+  active: boolean;
+  remainingMs: number;
+  endMs: number;
+  durationMinutes: number;
+  reason: string;
+  title: string;
+  doomStrikes: number;
+  forfeitStrikes: number;
+}
+
+export function getNativePenaltyStatus(): NativePenaltyStatus {
+  const empty: NativePenaltyStatus = {
+    active: false,
+    remainingMs: 0,
+    endMs: 0,
+    durationMinutes: 0,
+    reason: "",
+    title: "PENALTY",
+    doomStrikes: 0,
+    forfeitStrikes: 0,
+  };
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.getPenaltyStatus !== "function") {
+    return empty;
+  }
+  try {
+    const res = AppBlockerNative.getPenaltyStatus();
+    if (!res) return empty;
+    return {
+      active: Boolean(res.active),
+      remainingMs: Number(res.remainingMs) || 0,
+      endMs: Number(res.endMs) || 0,
+      durationMinutes: Number(res.durationMinutes) || 0,
+      reason: String(res.reason || ""),
+      title: String(res.title || "PENALTY"),
+      doomStrikes: Number(res.doomStrikes) || 0,
+      forfeitStrikes: Number(res.forfeitStrikes) || 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function recordForfeitAndStartPenalty(reason: string): {
+  durationMinutes: number;
+  endMs: number;
+  strikes: number;
+} {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.recordForfeitAndStartPenalty !== "function") {
+    return { durationMinutes: 30, endMs: Date.now() + 30 * 60_000, strikes: 1 };
+  }
+  try {
+    const res = AppBlockerNative.recordForfeitAndStartPenalty(reason);
+    return {
+      durationMinutes: Number(res?.durationMinutes) || 30,
+      endMs: Number(res?.endMs) || Date.now() + 30 * 60_000,
+      strikes: Number(res?.strikes) || 1,
+    };
+  } catch {
+    return { durationMinutes: 30, endMs: Date.now() + 30 * 60_000, strikes: 1 };
+  }
+}
+
+export function getLiveDoomScore(): {
+  score: number;
+  target: number;
+  doomStrikes: number;
+  forfeitStrikes: number;
+} | null {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.getLiveDoomScore !== "function") {
+    return null;
+  }
+  try {
+    const res = AppBlockerNative.getLiveDoomScore();
+    if (!res) return null;
+    return {
+      score: Number(res.score) || 0,
+      target: Number(res.target) || 60,
+      doomStrikes: Number(res.doomStrikes) || 0,
+      forfeitStrikes: Number(res.forfeitStrikes) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeDoomScoreTarget(target: number): void {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.setDoomScoreTarget !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.setDoomScoreTarget(Math.max(10, Math.min(90, Math.round(target))));
+  } catch {}
+}
+
+export function consumePendingCompletedSession(): boolean {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.consumePendingCompletedSession !== "function") {
+    return false;
+  }
+  try {
+    return Boolean(AppBlockerNative.consumePendingCompletedSession());
+  } catch {
+    return false;
+  }
+}

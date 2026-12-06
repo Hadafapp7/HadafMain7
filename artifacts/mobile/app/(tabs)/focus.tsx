@@ -79,6 +79,10 @@ import {
   playNativeCompletionAlarm,
   stopNativeCompletionAlarm,
   requestNotificationPermission,
+  hasNotificationListenerPermission,
+  openNotificationListenerSettings,
+  recordForfeitAndStartPenalty,
+  consumePendingCompletedSession,
 } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
@@ -914,6 +918,7 @@ export default function FocusScreen() {
     hasAccessibilityPermission: false,
     hasOverlayPermission: false,
   });
+  const [hasNotifListener, setHasNotifListener] = useState(true);
 
   const [deviceUsedApps, setDeviceUsedApps] = useState<AppEntry[]>([]);
   const [deviceAppsLoaded, setDeviceAppsLoaded] = useState(false);
@@ -1104,6 +1109,60 @@ export default function FocusScreen() {
   const checkPerms = useCallback(() => {
     const status = getPermissionStatus();
     setPerms(status);
+    setHasNotifListener(hasNotificationListenerPermission());
+  }, []);
+
+  // Hydrate persisted active Focus Session (survives removing Hadaf from Recents!)
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const hydrateFocusSession = async () => {
+      try {
+        const raw = await AsyncStorage.getItem("@hadaf/active_focus_session_v1");
+        if (!raw) return;
+        const saved = JSON.parse(raw) as {
+          sessionId?: string | null;
+          startTimeMs: number;
+          endTimeMs: number;
+          durationMinutes: number;
+          intention?: string;
+          blockedApps?: string[];
+        };
+        if (!saved || typeof saved.endTimeMs !== "number") return;
+
+        const now = Date.now();
+        if (now < saved.endTimeMs) {
+          // Session is still live -> resume timer seamlessly on Focus screen
+          const remSecs = Math.max(1, Math.ceil((saved.endTimeMs - now) / 1000));
+          setDuration(saved.durationMinutes || 30);
+          if (saved.intention) setIntention(saved.intention);
+          if (Array.isArray(saved.blockedApps) && saved.blockedApps.length > 0) {
+            setBlockedApps(saved.blockedApps);
+          }
+          if (saved.sessionId) setSessionId(saved.sessionId);
+          setStartTime(saved.startTimeMs);
+          setAccumulatedTime(0);
+          setRemaining(remSecs);
+          setSessionState("running");
+        } else {
+          // Session finished while Hadaf was removed from recents -> record completion & show Session Complete!
+          consumePendingCompletedSession();
+          await AsyncStorage.removeItem("@hadaf/active_focus_session_v1");
+          void stopNativeSession();
+          try { dismissNativeNotification(); } catch {}
+          setDuration(saved.durationMinutes || 30);
+          if (saved.intention) setIntention(saved.intention);
+          setRemaining(0);
+          setSessionState("done");
+          if (saved.sessionId) {
+            endFocusSession.mutate(
+              { id: saved.sessionId, data: { status: "completed" } },
+              { onSuccess: invalidateSessions }
+            );
+          }
+        }
+      } catch {}
+    };
+    void hydrateFocusSession();
   }, []);
 
   const startTimeRef = useRef<number | null>(null);
@@ -1218,6 +1277,8 @@ export default function FocusScreen() {
       if (rem <= 0) {
         clearTimer();
         setSessionState("done");
+        AsyncStorage.removeItem("@hadaf/active_focus_session_v1").catch(() => {});
+        void stopNativeSession();
         console.log("[FocusTimer] Focus session timer completed! Triggering default alarm sound, vibration and notifications.");
         
         try {
@@ -1322,32 +1383,45 @@ export default function FocusScreen() {
       )
     );
 
+    // Persist active session to AsyncStorage so removing Hadaf from recents never loses timer or completion
+    const endTimeMs = now + duration * 60_000;
+    AsyncStorage.setItem(
+      "@hadaf/active_focus_session_v1",
+      JSON.stringify({
+        sessionId: null,
+        startTimeMs: now,
+        endTimeMs,
+        durationMinutes: duration,
+        intention: intention.trim(),
+        blockedApps,
+      })
+    ).catch(() => {});
+
     // Start native OS-level blocking (no-op on web / Expo Go)
     void startNativeSession(nativeIdentifiers, duration);
     startFocusSession.mutate(
       { data: { intention: intention.trim() || undefined, plannedDurationMinutes: duration, blockedApps } },
-      { onSuccess: (session) => setSessionId(session.id) }
+      {
+        onSuccess: (session) => {
+          setSessionId(session.id);
+          AsyncStorage.setItem(
+            "@hadaf/active_focus_session_v1",
+            JSON.stringify({
+              sessionId: session.id,
+              startTimeMs: now,
+              endTimeMs,
+              durationMinutes: duration,
+              intention: intention.trim(),
+              blockedApps,
+            })
+          ).catch(() => {});
+        },
+      }
     );
   };
 
-  // Attempt to start: validate first
+  // Attempt to start: validate first (Focus Session remains unlocked even after free trial ends)
   const handleAttemptStart = () => {
-    if (sub.isLimited) {
-      const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
-      const used = allSessions.filter((s: any) => new Date(s.startedAt).getTime() > dayAgo).length;
-      if (used >= (sub.maxFocusSessionsPerDay ?? 1)) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        dialog.alert(
-          "Daily limit reached",
-          "The free plan includes one 5-minute focus session per day. Upgrade to Hadaf Pro for unlimited sessions.",
-          [
-            { text: "Maybe later", style: "cancel" },
-            { text: "See Pro", onPress: () => router.push("/subscription" as any) },
-          ],
-        );
-        return;
-      }
-    }
     const intentionOk = intention.trim().length > 0;
     const appsOk      = blockedApps.length > 0;
     const newErrors   = { intention: !intentionOk, blockedApps: !appsOk };
@@ -1458,6 +1532,8 @@ export default function FocusScreen() {
     setAccumulatedTime(0);
     setSessionState("idle");
     setRemaining(duration * 60);
+    AsyncStorage.removeItem("@hadaf/active_focus_session_v1").catch(() => {});
+    try { dismissNativeNotification(); } catch {}
     void stopNativeSession();
     const currentId = activeSessionIdRef.current;
     setSessionId(null);
@@ -1474,6 +1550,10 @@ export default function FocusScreen() {
         { onSuccess: invalidateSessions },
       );
     }
+
+    // Point 7: Mid-session forfeit triggers 30m (+5m per repeat) Social Media PENALTY timer!
+    recordForfeitAndStartPenalty("Focus session abandoned — Social media locked");
+    router.replace("/penalty" as any);
   };
 
   const handleDone   = () => {
@@ -1583,7 +1663,7 @@ export default function FocusScreen() {
           </Animated.View>
 
           {/* Permission warning card */}
-          {Platform.OS === "android" && isNativeAppBlockerSupported && (!perms.hasAccessibilityPermission || !perms.hasOverlayPermission) && (
+          {Platform.OS === "android" && isNativeAppBlockerSupported && (!perms.hasAccessibilityPermission || !perms.hasOverlayPermission || !hasNotifListener) && (
             <Animated.View
               entering={isWeb ? undefined : FadeInDown.delay(10).springify()}
               style={[styles.permissionCard, { backgroundColor: colors.card, borderColor: "#eab308", borderWidth: 1 }]}
@@ -1593,9 +1673,9 @@ export default function FocusScreen() {
                 <Text style={[styles.permissionTitle, { color: colors.onSurface }]}>APP BLOCKING SETUP REQUIRED</Text>
               </View>
               <Text style={[styles.permissionText, { color: colors.outline }]}>
-                To block distracting apps, Hadaf needs the following permissions enabled on your device:
+                To block distracting apps, show the DoomScore mini-player, and silence blocked app notifications, enable:
               </Text>
-              <View style={styles.permissionActionRow}>
+              <View style={[styles.permissionActionRow, { flexWrap: "wrap" }]}>
                 {!perms.hasAccessibilityPermission && (
                   <TouchableOpacity
                     style={[styles.permissionBtnSmall, { backgroundColor: colors.primary }]}
@@ -1616,6 +1696,17 @@ export default function FocusScreen() {
                     }}
                   >
                     <Text style={styles.permissionBtnTextSmall}>2. Enable Overlay</Text>
+                  </TouchableOpacity>
+                )}
+                {!hasNotifListener && (
+                  <TouchableOpacity
+                    style={[styles.permissionBtnSmall, { backgroundColor: colors.primary }]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      openNotificationListenerSettings();
+                    }}
+                  >
+                    <Text style={styles.permissionBtnTextSmall}>3. Block App Notifications</Text>
                   </TouchableOpacity>
                 )}
               </View>

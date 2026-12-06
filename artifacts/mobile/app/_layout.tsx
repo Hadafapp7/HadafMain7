@@ -14,7 +14,7 @@ import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import Constants from "expo-constants";
 import React, { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, AppState, Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -25,6 +25,7 @@ import { customFetch, setAuthTokenGetter, setBaseUrl } from "@workspace/api-clie
 import { SubscriptionProvider } from "@/hooks/useSubscription";
 import { AppDialogProvider } from "@/components/AppDialog";
 import { OnboardingProvider, useOnboarding } from "@/lib/onboarding";
+import { getNativePenaltyStatus, isNativeSessionActive } from "../modules/hadaf-native/src";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -85,6 +86,44 @@ function RootLayoutNav() {
   }, [getToken]);
 
   useEffect(() => {
+    if (!isSignedIn || !profileComplete || Platform.OS === "web") return;
+
+    const checkActiveLockOrFocus = async () => {
+      // Track last active timestamp for dynamic 3-day inactivity notification
+      AsyncStorage.setItem("@hadaf/last_active_at_v1", String(Date.now())).catch(() => {});
+
+      // 1. Active Penalty Timer takes top priority -> route straight to /penalty
+      const pen = getNativePenaltyStatus();
+      if (pen.active && pen.remainingMs > 0) {
+        router.replace("/penalty" as any);
+        return;
+      }
+
+      // 2. Active or recently finished Focus Session (survives removing Hadaf from recents!)
+      try {
+        const raw = await AsyncStorage.getItem("@hadaf/active_focus_session_v1");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.endTimeMs === "number") {
+            router.replace("/(tabs)/focus" as any);
+            return;
+          }
+        }
+      } catch {}
+
+      if (isNativeSessionActive()) {
+        router.replace("/(tabs)/focus" as any);
+      }
+    };
+
+    void checkActiveLockOrFocus();
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "active") void checkActiveLockOrFocus();
+    });
+    return () => sub.remove();
+  }, [isSignedIn, profileComplete]);
+
+  useEffect(() => {
     if (isSignedIn) {
       AsyncStorage.getItem("shouldRedirectToNotifications").then((val) => {
         if (val === "true") {
@@ -106,6 +145,7 @@ function RootLayoutNav() {
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Protected guard={Boolean(isSignedIn) && profileComplete}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="penalty" options={{ headerShown: false, gestureEnabled: false }} />
       </Stack.Protected>
       <Stack.Protected guard={Boolean(isSignedIn) && !profileComplete}>
         <Stack.Screen name="complete-profile" options={{ headerShown: false }} />

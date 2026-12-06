@@ -60,6 +60,19 @@ class AppBlockerModule : Module() {
     // JSON array of upcoming blocking windows, e.g. [{"start":1700000000000,"end":1700003600000,"pkgs":["com.instagram.android"]}]
     // Written by JS (goal schedules) and enforced by HadafAccessibilityService even if the app process is dead.
     const val KEY_SCHEDULED   = "scheduledBlocks"
+    // Penalty timer & DoomScore persistence keys
+    const val KEY_PENALTY_ACTIVE        = "penaltyActive"
+    const val KEY_PENALTY_END           = "penaltyEndMs"
+    const val KEY_PENALTY_BLOCKED       = "penaltyBlockedPackages"
+    const val KEY_PENALTY_DURATION_MINS = "penaltyDurationMins"
+    const val KEY_PENALTY_REASON        = "penaltyReason"
+    const val KEY_PENALTY_TITLE         = "penaltyTitle"
+    const val KEY_DOOM_STRIKES          = "doomPenaltyStrikes"
+    const val KEY_FORFEIT_STRIKES       = "forfeitPenaltyStrikes"
+    const val KEY_DOOM_SCORE            = "liveDoomScoreFloat"
+    const val KEY_DOOM_TARGET           = "liveDoomTarget"
+    const val KEY_DOOM_LAST_TICK        = "liveDoomLastTickMs"
+    const val KEY_PENDING_COMPLETED     = "pendingCompletedSession"
     private var activeAlarmRingtone: Ringtone? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var timerRunnable: Runnable? = null
@@ -582,6 +595,142 @@ class AppBlockerModule : Module() {
         emptyList<String>()
       } else {
         prefs(ctx).getStringSet(KEY_BLOCKED, emptySet<String>())?.toList() ?: emptyList<String>()
+      }
+    }
+
+    // ── Notification Listener (blocks notifications from blocked apps) ─────
+    Function("hasNotificationListenerPermission") {
+      val ctx = appContext.reactContext
+      if (ctx == null) false else HadafNotificationListenerService.isEnabled(ctx)
+    }
+
+    Function("openNotificationListenerSettings") {
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        ctx.startActivity(intent)
+      }
+      Unit
+    }
+
+    // ── Penalty Timer & Live DoomScore Bridge ──────────────────────────────
+    Function("startPenalty") { packageNames: List<String>, durationMinutes: Int, reason: String, title: String ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val safeMins = durationMinutes.coerceAtLeast(1)
+        val endMs = System.currentTimeMillis() + safeMins * 60_000L
+        val pkgSet = if (packageNames.isEmpty()) {
+          HashSet(HadafAccessibilityService.ALL_SOCIAL_PACKAGES)
+        } else {
+          HashSet(packageNames)
+        }
+        prefs(ctx).edit()
+          .putBoolean(KEY_PENALTY_ACTIVE, true)
+          .putLong(KEY_PENALTY_END, endMs)
+          .putStringSet(KEY_PENALTY_BLOCKED, pkgSet)
+          .putInt(KEY_PENALTY_DURATION_MINS, safeMins)
+          .putString(KEY_PENALTY_REASON, reason)
+          .putString(KEY_PENALTY_TITLE, if (title.isNotEmpty()) title else "PENALTY")
+          .commit()
+        HadafAccessibilityService.instance?.onPenaltyStarted(pkgSet, endMs)
+        HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+      }
+      Unit
+    }
+
+    Function("recordForfeitAndStartPenalty") { reason: String ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        mapOf("durationMinutes" to 30, "endMs" to 0L, "strikes" to 1)
+      } else {
+        val p = prefs(ctx)
+        val prevStrikes = p.getInt(KEY_FORFEIT_STRIKES, 0)
+        // 1st forfeit = 30 mins; 2nd = 35 mins (+5m each repeat)
+        val durationMins = 30 + prevStrikes * 5
+        val nextStrikes = prevStrikes + 1
+        val endMs = System.currentTimeMillis() + durationMins * 60_000L
+        val pkgSet = HashSet(HadafAccessibilityService.ALL_SOCIAL_PACKAGES)
+        p.edit()
+          .putInt(KEY_FORFEIT_STRIKES, nextStrikes)
+          .putBoolean(KEY_PENALTY_ACTIVE, true)
+          .putLong(KEY_PENALTY_END, endMs)
+          .putStringSet(KEY_PENALTY_BLOCKED, pkgSet)
+          .putInt(KEY_PENALTY_DURATION_MINS, durationMins)
+          .putString(KEY_PENALTY_REASON, reason.ifEmpty { "Session forfeited — Social media locked" })
+          .putString(KEY_PENALTY_TITLE, "PENALTY")
+          .commit()
+        HadafAccessibilityService.instance?.onPenaltyStarted(pkgSet, endMs)
+        HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+        mapOf("durationMinutes" to durationMins, "endMs" to endMs, "strikes" to nextStrikes)
+      }
+    }
+
+    Function("getPenaltyStatus") {
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        mapOf("active" to false, "remainingMs" to 0L, "endMs" to 0L, "durationMinutes" to 0, "reason" to "", "title" to "PENALTY", "doomStrikes" to 0, "forfeitStrikes" to 0)
+      } else {
+        val p = prefs(ctx)
+        val active = p.getBoolean(KEY_PENALTY_ACTIVE, false)
+        val endMs = p.getLong(KEY_PENALTY_END, 0L)
+        val now = System.currentTimeMillis()
+        val isLive = active && endMs > now
+        if (active && !isLive) {
+          p.edit().putBoolean(KEY_PENALTY_ACTIVE, false).apply()
+        }
+        mapOf(
+          "active" to isLive,
+          "remainingMs" to if (isLive) (endMs - now) else 0L,
+          "endMs" to if (isLive) endMs else 0L,
+          "durationMinutes" to p.getInt(KEY_PENALTY_DURATION_MINS, 0),
+          "reason" to (p.getString(KEY_PENALTY_REASON, "") ?: ""),
+          "title" to (p.getString(KEY_PENALTY_TITLE, "PENALTY") ?: "PENALTY"),
+          "doomStrikes" to p.getInt(KEY_DOOM_STRIKES, 0),
+          "forfeitStrikes" to p.getInt(KEY_FORFEIT_STRIKES, 0)
+        )
+      }
+    }
+
+    Function("getLiveDoomScore") {
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        mapOf("score" to 0, "target" to 60, "doomStrikes" to 0, "forfeitStrikes" to 0)
+      } else {
+        val p = prefs(ctx)
+        val score = kotlin.math.round(p.getFloat(KEY_DOOM_SCORE, 0f)).toInt().coerceIn(0, 100)
+        val target = p.getInt(KEY_DOOM_TARGET, 60).coerceIn(10, 90)
+        mapOf(
+          "score" to score,
+          "target" to target,
+          "doomStrikes" to p.getInt(KEY_DOOM_STRIKES, 0),
+          "forfeitStrikes" to p.getInt(KEY_FORFEIT_STRIKES, 0)
+        )
+      }
+    }
+
+    Function("setDoomScoreTarget") { target: Int ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val clamped = target.coerceIn(10, 90)
+        prefs(ctx).edit().putInt(KEY_DOOM_TARGET, clamped).apply()
+        HadafAccessibilityService.instance?.updateDoomTarget(clamped)
+      }
+      Unit
+    }
+
+    Function("consumePendingCompletedSession") {
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        false
+      } else {
+        val p = prefs(ctx)
+        val pending = p.getBoolean(KEY_PENDING_COMPLETED, false)
+        if (pending) {
+          p.edit().putBoolean(KEY_PENDING_COMPLETED, false).apply()
+        }
+        pending
       }
     }
 

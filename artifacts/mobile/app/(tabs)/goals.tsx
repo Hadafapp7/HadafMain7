@@ -44,6 +44,7 @@ import {
   isNativeAppBlockerSupported,
   isNativeSessionActive,
   openAccessibilitySettings,
+  recordForfeitAndStartPenalty,
   stopNativeCompletionAlarm,
   stopNativeSession,
 } from "../../modules/hadaf-native/src";
@@ -1772,6 +1773,9 @@ export default function GoalsScreen() {
       void refetch();
       void syncGuiltNotifications(true);
       void syncGoalAutomation(nextLocal);
+      // Point 7: Mid-session Goal forfeit triggers 30m (+5m per repeat) Social Media PENALTY timer!
+      recordForfeitAndStartPenalty(`Goal "${forfeitingGoal.title}" abandoned — Social media locked`);
+      router.replace("/penalty" as any);
     } catch (e) {
       console.warn("Failed to forfeit goal on server (kept locally):", e);
     } finally {

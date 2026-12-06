@@ -327,58 +327,97 @@ async function buildClientConsistencyGuilt(
  * Schedules 7 high-impact daily Hadaf notifications across the next 3 days (21 rolling slots)
  * so the user stays engaged and never forgets about Hadaf.
  */
-function buildDailyRetentionSchedule(firstName: string): GuiltItem[] {
+/**
+ * Point 4: Dynamic, analytics-aware notification scheduler.
+ * - Uses past app usage analytics (top culprit app, weekly avg vs target, peak usage window)
+ * - Varies notification topics & order every day (never the same fixed morning -> streak -> peak sequence)
+ * - Schedules a 3-day inactivity alert (72h from now, refreshed every time the user opens Hadaf)
+ */
+async function buildDailyRetentionSchedule(firstName: string): Promise<GuiltItem[]> {
   const who = firstName ? `${firstName}, ` : "";
-  const dailySlots: { hour: number; minute: number; key: string; title: string; body: string }[] = [
+  let topAppName = "social media";
+  let weeklyAvgMins = 0;
+  let targetMins = 180;
+  let peakLabel = "";
+
+  try {
+    const [appsRaw, targetRaw, peakRaw] = await Promise.all([
+      AsyncStorage.getItem("hadaf_most_used_apps_v4"),
+      AsyncStorage.getItem("hadaf_daily_target_min"),
+      AsyncStorage.getItem("@hadaf/daily_peak_usage_v1"),
+    ]);
+    if (targetRaw) {
+      const t = parseInt(targetRaw, 10);
+      if (!isNaN(t) && t > 0) targetMins = Math.min(300, t);
+    }
+    if (peakRaw) {
+      const p = JSON.parse(peakRaw);
+      if (p?.label) peakLabel = String(p.label);
+    }
+    if (appsRaw) {
+      const parsed = JSON.parse(appsRaw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        topAppName = parsed[0]?.appName || topAppName;
+        weeklyAvgMins = parsed.reduce(
+          (sum: number, a: any) => sum + (Number(a.weeklyAvgMinutes) || 0),
+          0
+        );
+      }
+    }
+  } catch {}
+
+  const fmtM = (m: number) => {
+    const h = Math.floor(m / 60);
+    const r = m % 60;
+    return h > 0 ? (r > 0 ? `${h}h ${r}m` : `${h}h`) : `${m}m`;
+  };
+
+  const dynamicPool: { key: string; title: string; body: string }[] = [
     {
-      hour: 8,
-      minute: 30,
-      key: "morning-kickoff",
-      title: "Rise & Lock In ☀️",
-      body: `${who}new day, zero excuses. Open Hadaf, check your daily goals, and start your first Focus Session.`,
+      key: "top-app-callout",
+      title: `${topAppName} Is Watching You 👀`,
+      body: `${who}${topAppName} led your screen time this week. Don't let it steal today's focus — start a Hadaf session.`,
+    },
+    weeklyAvgMins > targetMins
+      ? {
+          key: "over-target-history",
+          title: "Past Week Above Target ⚠️",
+          body: `${who}your weekly average (${fmtM(weeklyAvgMins)}/day) beat your ${fmtM(targetMins)} limit. Reverse the trend today.`,
+        }
+      : {
+          key: "under-target-push",
+          title: "Keep Your Edge Sharp 🎯",
+          body: `${who}your daily screen time target is ${fmtM(targetMins)}. Lock in a focus block before distractions creep in.`,
+        },
+    peakLabel
+      ? {
+          key: "peak-window-guard",
+          title: `Danger Zone: ${peakLabel} ⚡`,
+          body: `${who}your analytics show ${peakLabel} is when you doomscroll most. Block apps before it starts.`,
+        }
+      : {
+          key: "doomscore-check",
+          title: "Check Your DoomScore 📊",
+          body: `${who}continuous social media scrolling spikes your DoomScore fast. Take a breather and protect your focus.`,
+        },
+    {
+      key: "goals-push",
+      title: "Unfinished Business 🏁",
+      body: `${who}your daily goals won't complete themselves. Knock one out now and lock distracting apps.`,
     },
     {
-      hour: 11,
-      minute: 0,
-      key: "midmorning-check",
-      title: "Morning Reality Check ⚡",
-      body: `${who}half the morning is already gone. Are you building your future or feeding the algorithm?`,
+      key: "night-guard",
+      title: "Protect Tomorrow's Energy 🛑",
+      body: `${who}late scrolling on ${topAppName} drains tomorrow's discipline. Put the phone down early tonight.`,
     },
-    {
-      hour: 13,
-      minute: 30,
-      key: "midday-doomscore",
-      title: "Check Your DoomScore 📊",
-      body: `${who}don't let a quick break turn into a 2-hour scroll. Check your screen time and lock in on Hadaf.`,
-    },
-    {
-      hour: 16,
-      minute: 0,
-      key: "afternoon-slump",
-      title: "4 PM Distraction Alert 🎯",
-      body: `${who}this is the hour most people lose focus. Run a quick 15-minute Hadaf sprint right now.`,
-    },
-    {
-      hour: 18,
-      minute: 30,
-      key: "evening-goals",
-      title: "Your Goals Are Waiting 🏁",
-      body: `${who}don't leave today's goals unfinished. Knock one out now and earn XP toward your next level.`,
-    },
-    {
-      hour: 21,
-      minute: 0,
-      key: "night-doomscroll",
-      title: "Stop Nighttime Doomscrolling 🛑",
-      body: `${who}reels at 9 PM steal tomorrow's energy. Open Hadaf, review your screen time, and lock distracting apps.`,
-    },
-    {
-      hour: 22,
-      minute: 45,
-      key: "streak-saver",
-      title: "Protect Your Streak 🔥",
-      body: `${who}last chance today — log your daily mood, wrap up your goals, and keep your Hadaf streak alive.`,
-    },
+  ];
+
+  // Candidate clock windows; rotate & pick a fresh non-repetitive order for each day
+  const clockWindows = [
+    { hour: 10, minute: 15 },
+    { hour: 14, minute: 30 },
+    { hour: 18, minute: 45 },
+    { hour: 21, minute: 30 },
   ];
 
   const now = new Date();
@@ -386,29 +425,54 @@ function buildDailyRetentionSchedule(firstName: string): GuiltItem[] {
   const out: GuiltItem[] = [];
 
   for (let dayOffset = 0; dayOffset < 3; dayOffset++) {
-    for (const slot of dailySlots) {
+    const dayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset);
+    const seed = dayDate.getFullYear() * 1000 + dayDate.getMonth() * 31 + dayDate.getDate();
+    // Deterministic daily rotation/shuffle so order changes dynamically every single day
+    const rotated = [...dynamicPool].sort((a, b) => {
+      const ha = (a.key.charCodeAt(0) * 37 + seed) % 97;
+      const hb = (b.key.charCodeAt(0) * 37 + seed) % 97;
+      return ha - hb;
+    });
+
+    const chosen = rotated.slice(0, clockWindows.length);
+    for (let i = 0; i < chosen.length; i++) {
+      const win = clockWindows[i];
+      const msg = chosen[i];
+      const minuteJitter = ((seed + i * 17) % 25) - 10; // ±10m organic timing
       const fireDate = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate() + dayOffset,
-        slot.hour,
-        slot.minute,
+        dayDate.getFullYear(),
+        dayDate.getMonth(),
+        dayDate.getDate(),
+        win.hour,
+        Math.max(0, Math.min(59, win.minute + minuteJitter)),
         0,
-        0,
+        0
       );
       if (fireDate.getTime() > nowMs + 60_000) {
-        const dayStr = `${fireDate.getFullYear()}-${String(fireDate.getMonth() + 1).padStart(2, "0")}-${String(fireDate.getDate()).padStart(2, "0")}`;
+        const dayStr = `${dayDate.getFullYear()}-${String(dayDate.getMonth() + 1).padStart(2, "0")}-${String(dayDate.getDate()).padStart(2, "0")}`;
         out.push({
-          id: `daily-${slot.key}-${dayStr}`,
-          trigger: "daily_retention",
-          title: slot.title,
-          body: slot.body,
-          source: "daily_schedule",
+          id: `dynamic-${msg.key}-${dayStr}`,
+          trigger: "daily_dynamic",
+          title: msg.title,
+          body: msg.body,
+          source: "analytics_dynamic",
           fireAt: fireDate.toISOString(),
         });
       }
     }
   }
+
+  // 3-Day Inactivity Notification (fires ONLY if 72 hours pass without opening Hadaf!)
+  const threeDaysLater = new Date(nowMs + 72 * 3600 * 1000);
+  out.push({
+    id: `inactivity-3d`,
+    trigger: "inactivity_3d",
+    title: "3 Days Without Hadaf ⚠️",
+    body: `${who}it's been 3 days since you checked in. ${topAppName} is winning while you're away — open Hadaf and reset your focus.`,
+    source: "inactivity_guard",
+    fireAt: threeDaysLater.toISOString(),
+  });
+
   return out;
 }
 
@@ -536,9 +600,10 @@ export async function syncGuiltNotifications(force = false): Promise<void> {
     }
     await AsyncStorage.setItem(userShownKey, JSON.stringify(shown.slice(-100)));
 
+    const dynamicScheduled = await buildDailyRetentionSchedule(currentFirstName);
     const allScheduled: GuiltItem[] = [
       ...(data.scheduled ?? []),
-      ...buildDailyRetentionSchedule(currentFirstName),
+      ...dynamicScheduled,
     ];
 
     for (const rawItem of allScheduled) {

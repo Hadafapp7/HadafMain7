@@ -24,6 +24,7 @@ import Animated, {
 import { customFetch } from "@workspace/api-client-react";
 import KeyboardFloatingPreview from "@/components/KeyboardFloatingPreview";
 import { notifyRealityCheck } from "@/lib/goalAutomation";
+import { getNativePenaltyStatus } from "../modules/hadaf-native/src";
 
 interface ForfeitModalProps {
   visible: boolean;
@@ -172,10 +173,14 @@ export default function ForfeitModal({
               </View>
 
               <Text style={styles.title}>
-                Abandon {type === "focus" ? "Focus Session" : "Goal"}?
+                Are You Sure You Want to Quit?
               </Text>
               <Text style={styles.subtitle}>
-                Give your honest reason. Hadaf AI will evaluate your discipline and send a reality check.
+                You can't run from your commitment — social media apps will be locked anyway with a{" "}
+                <Text style={{ fontFamily: "Inter_700Bold", color: "#dc2626" }}>
+                  {30 + (getNativePenaltyStatus().forfeitStrikes || 0) * 5}-minute PENALTY timer
+                </Text>{" "}
+                (and +5 min added every time you quit).
               </Text>
 
               {/* Quick Reason Chips */}

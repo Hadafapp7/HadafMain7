@@ -3,9 +3,9 @@ import { db, usersTable } from "@workspace/db";
 
 /** Free trial length: every feature is unlocked for this many days after signup. */
 export const TRIAL_DAYS = 15;
-/** After the trial (no Pro subscription) the account is "limited". */
-export const LIMITED_MAX_FOCUS_MINUTES = 5;
-export const LIMITED_MAX_FOCUS_SESSIONS_PER_DAY = 1;
+/** After the trial (no Pro subscription) Focus stays unlocked; Analytics & Goals are Pro-only. */
+export const LIMITED_MAX_FOCUS_MINUTES = null;
+export const LIMITED_MAX_FOCUS_SESSIONS_PER_DAY = null;
 
 export const INDIA_MONTHLY_PRICE_INR = 299;
 export const GLOBAL_MONTHLY_PRICE_USD = 10;

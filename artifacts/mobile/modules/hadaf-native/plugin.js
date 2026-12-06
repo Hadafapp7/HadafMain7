@@ -92,6 +92,52 @@ function withAndroidAccessibilityService(config) {
       });
     }
 
+    // Register HadafNotificationListenerService (blocks notifications from blocked apps)
+    const notifSvcName = "com.hadaf.hadafnative.HadafNotificationListenerService";
+    const notifSvcExists = app.service.some(
+      (s) => s.$?.["android:name"] === notifSvcName
+    );
+    if (!notifSvcExists) {
+      app.service.push({
+        $: {
+          "android:name": notifSvcName,
+          "android:exported": "true",
+          "android:label": "Hadaf Notification Blocker",
+          "android:permission": "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+        },
+        "intent-filter": [
+          {
+            action: [
+              { $: { "android:name": "android.service.notification.NotificationListenerService" } },
+            ],
+          },
+        ],
+      });
+    }
+
+    // Register HadafBootReceiver (preserves Penalty & Focus timers across phone reboot)
+    if (!app.receiver) app.receiver = [];
+    const bootRecvName = "com.hadaf.hadafnative.HadafBootReceiver";
+    const bootRecvExists = app.receiver.some(
+      (r) => r.$?.["android:name"] === bootRecvName
+    );
+    if (!bootRecvExists) {
+      app.receiver.push({
+        $: {
+          "android:name": bootRecvName,
+          "android:exported": "true",
+        },
+        "intent-filter": [
+          {
+            action: [
+              { $: { "android:name": "android.intent.action.BOOT_COMPLETED" } },
+              { $: { "android:name": "android.intent.action.LOCKED_BOOT_COMPLETED" } },
+            ],
+          },
+        ],
+      });
+    }
+
     // Ensure default notification icon metadata points to @drawable/notification_icon
     if (!app["meta-data"]) app["meta-data"] = [];
     const notifMetaKeys = [

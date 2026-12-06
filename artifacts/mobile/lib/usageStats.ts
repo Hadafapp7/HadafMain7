@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 export const DEFAULT_TARGET_MIN = 180;
 const TARGET_KEY = "hadaf_daily_target_min";
 export const MIN_TARGET = 30;
-export const MAX_TARGET = 600;
+/** Point 10: Users cannot increase daily target screen time above 5 hours (300 minutes). */
+export const MAX_TARGET = 300;
 export const TARGET_STEP = 30;
 
 export type PeriodRange = "WEEK" | "MONTH" | "YEAR";

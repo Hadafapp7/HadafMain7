@@ -57,8 +57,10 @@ import {
 import {
   type AppUsageStat,
   getDeviceUsageStats,
+  getLiveDoomScore,
   hasUsagePermission,
   requestUsagePermission,
+  setNativeDoomScoreTarget,
 } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
@@ -602,10 +604,11 @@ function UsageOptInModal({ visible, onClose, onEnable, enabling }: {
   );
 }
 
-// ─── Target DoomScore Modal (Point 9) ─────────────────────────────────────────
+// ─── Target DoomScore Modal (Max 1.5 hours / 90 mins cap) ──────────────────────
 
 const DOOM_TARGET_STORAGE_KEY = "@hadaf/target_doom_score_v1";
-const DOOM_PRESETS = [20, 30, 40, 50, 65];
+const MAX_DOOM_TARGET = 90; // 1.5 hours (90 mins / 90 pts max)
+const DOOM_PRESETS = [30, 45, 60, 75, 90];
 
 function TargetDoomScoreModal({
   visible,
@@ -620,11 +623,11 @@ function TargetDoomScoreModal({
   onSave: (target: number) => void;
   onClose: () => void;
 }) {
-  const [draft, setDraft] = useState<number>(currentTarget ?? 30);
+  const [draft, setDraft] = useState<number>(Math.min(MAX_DOOM_TARGET, currentTarget ?? 60));
 
   useEffect(() => {
     if (visible) {
-      setDraft(currentTarget ?? 30);
+      setDraft(Math.min(MAX_DOOM_TARGET, currentTarget ?? 60));
     }
   }, [visible, currentTarget]);
 
@@ -649,36 +652,37 @@ function TargetDoomScoreModal({
             </TouchableOpacity>
           </View>
 
-          {/* 1-2 line info about what DoomScore is */}
+          {/* Info about continuous DoomScore & 1.5h cap */}
           <View style={styles.doomInfoBox}>
             <Text style={styles.doomInfoText}>
-              DoomScore (0–100) measures your daily distraction load from social media and games. Keep your score below your daily target to protect your deep focus.
+              DoomScore rises continuously while you scroll social media (+1/min) and drops when you step away. Max target is capped at 1h 30m (90 pts). Exceeding it triggers a 1-min quit warning &amp; penalty lock.
             </Text>
           </View>
 
-          {/* Stepper */}
+          {/* Stepper (capped strictly at 90 = 1.5 hours) */}
           <View style={styles.doomStepperRow}>
             <TouchableOpacity
               style={styles.doomStepperBtn}
               onPress={() => {
                 Haptics.selectionAsync();
-                setDraft((v) => Math.max(5, v - 5));
+                setDraft((v) => Math.max(15, v - 5));
               }}
               activeOpacity={0.8}
             >
               <MaterialIcons name="remove" size={22} color="#000" />
             </TouchableOpacity>
 
-            <View style={{ alignItems: "center", minWidth: 110 }}>
-              <Text style={styles.doomTargetBigNum}>{draft}</Text>
-              <Text style={styles.doomTargetUnit}>MAX POINTS / DAY</Text>
+            <View style={{ alignItems: "center", minWidth: 120 }}>
+              <Text style={styles.doomTargetBigNum}>{formatDuration(draft)}</Text>
+              <Text style={styles.doomTargetUnit}>MAX {draft} PTS · CAP 1.5H</Text>
             </View>
 
             <TouchableOpacity
-              style={styles.doomStepperBtn}
+              style={[styles.doomStepperBtn, draft >= MAX_DOOM_TARGET && { opacity: 0.35 }]}
+              disabled={draft >= MAX_DOOM_TARGET}
               onPress={() => {
                 Haptics.selectionAsync();
-                setDraft((v) => Math.min(95, v + 5));
+                setDraft((v) => Math.min(MAX_DOOM_TARGET, v + 5));
               }}
               activeOpacity={0.8}
             >
@@ -701,7 +705,7 @@ function TargetDoomScoreModal({
                   activeOpacity={0.8}
                 >
                   <Text style={[styles.doomPresetChipText, active && { color: "#fff" }]}>
-                    ≤ {p}
+                    {formatDuration(p)}
                   </Text>
                 </TouchableOpacity>
               );
@@ -717,11 +721,11 @@ function TargetDoomScoreModal({
             activeOpacity={0.85}
             onPress={() => {
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-              onSave(draft);
+              onSave(Math.min(MAX_DOOM_TARGET, draft));
               onClose();
             }}
           >
-            <Text style={styles.logSubmitBtnText}>SET TARGET (≤ {draft} PTS)</Text>
+            <Text style={styles.logSubmitBtnText}>SET TARGET (≤ {formatDuration(draft)})</Text>
           </TouchableOpacity>
         </View>
       </TouchableOpacity>
@@ -1044,22 +1048,32 @@ export default function HomeScreen() {
     } catch {}
   }, []);
 
+  const [liveNativeDoom, setLiveNativeDoom] = useState<number | null>(null);
+
   useEffect(() => {
     AsyncStorage.getItem(DOOM_TARGET_STORAGE_KEY)
       .then((val) => {
         if (val) {
-          const num = parseInt(val, 10);
-          if (!isNaN(num) && num > 0) setTargetDoomScore(num);
+          const num = Math.min(MAX_DOOM_TARGET, parseInt(val, 10));
+          if (!isNaN(num) && num > 0) {
+            setTargetDoomScore(num);
+            setNativeDoomScoreTarget(num);
+          }
         }
       })
       .catch(() => {});
+
+    const live = getLiveDoomScore();
+    if (live) setLiveNativeDoom(live.score);
 
     void loadLocalGoalSyncState();
   }, [loadLocalGoalSyncState]);
 
   const handleSaveTargetDoomScore = (target: number) => {
-    setTargetDoomScore(target);
-    AsyncStorage.setItem(DOOM_TARGET_STORAGE_KEY, String(target)).catch(() => {});
+    const clamped = Math.max(15, Math.min(MAX_DOOM_TARGET, target));
+    setTargetDoomScore(clamped);
+    setNativeDoomScoreTarget(clamped);
+    AsyncStorage.setItem(DOOM_TARGET_STORAGE_KEY, String(clamped)).catch(() => {});
   };
 
   // Native device usage state
@@ -1502,7 +1516,10 @@ export default function HomeScreen() {
     return Math.min(100, Math.round((mins / maxSocialLimit) * 100));
   }
 
-  const doomScore = calculateDoomScore(distractingMinutes);
+  // Point 6: Continuous DoomScore synced directly with native AccessibilityService engine
+  // (increases continuously while on social media, decreases when off social media)
+  const doomScore =
+    liveNativeDoom !== null ? liveNativeDoom : calculateDoomScore(distractingMinutes);
 
   // Weekly average screen time & weekly average DoomScore (ONLY Social Media & Games)
   const avgScreenTime = React.useMemo(() => {
