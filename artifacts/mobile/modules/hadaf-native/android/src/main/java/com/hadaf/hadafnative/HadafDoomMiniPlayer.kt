@@ -35,7 +35,10 @@ import kotlin.math.min
  *  - Smooth ArgbEvaluator color transitions (Green -> Amber -> Red) + draggable snap-to-edge physics
  *  - No cancel/close button
  */
-class HadafDoomMiniPlayer(private val context: Context) {
+class HadafDoomMiniPlayer(
+  private val context: Context,
+  private val onPillClick: () -> Unit = {}
+) {
 
   private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -55,8 +58,8 @@ class HadafDoomMiniPlayer(private val context: Context) {
 
   private val evaluator = ArgbEvaluator()
   private val dp = context.resources.displayMetrics.density
-  private val screenW = context.resources.displayMetrics.widthPixels
-  private val screenH = context.resources.displayMetrics.heightPixels
+  private fun currentScreenW(): Int = context.resources.displayMetrics.widthPixels
+  private fun currentScreenH(): Int = context.resources.displayMetrics.heightPixels
 
   fun showOrUpdate(score: Int, target: Int, warningSecsLeft: Int) {
     mainHandler.post {
@@ -209,8 +212,8 @@ class HadafDoomMiniPlayer(private val context: Context) {
       PixelFormat.TRANSLUCENT
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = screenW - pillW - (12 * dp).toInt()
-      y = (screenH * 0.22f).toInt()
+      x = currentScreenW() - pillW - (12 * dp).toInt()
+      y = (currentScreenH() * 0.22f).toInt()
     }
 
     setupDragBehavior(view, params, pillW, pillH)
@@ -237,8 +240,13 @@ class HadafDoomMiniPlayer(private val context: Context) {
     var initY = 0
     var touchStartX = 0f
     var touchStartY = 0f
+    var downTimeMs = 0L
+    var movedBeyondSlop = false
+    val touchSlopPx = 10f * dp
 
     view.setOnTouchListener { _, event ->
+      val sw = currentScreenW()
+      val sh = currentScreenH()
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
           snapAnimator?.cancel()
@@ -246,24 +254,38 @@ class HadafDoomMiniPlayer(private val context: Context) {
           initY = params.y
           touchStartX = event.rawX
           touchStartY = event.rawY
+          downTimeMs = System.currentTimeMillis()
+          movedBeyondSlop = false
           true
         }
         MotionEvent.ACTION_MOVE -> {
-          val dx = (event.rawX - touchStartX).toInt()
-          val dy = (event.rawY - touchStartY).toInt()
-          params.x = (initX + dx).coerceIn(0, screenW - pillW)
-          params.y = (initY + dy).coerceIn((36 * dp).toInt(), screenH - pillH - (64 * dp).toInt())
-          if (isAttached) {
-            try {
-              windowManager.updateViewLayout(view, params)
-            } catch (_: Exception) {}
+          val dx = event.rawX - touchStartX
+          val dy = event.rawY - touchStartY
+          if (!movedBeyondSlop && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
+            movedBeyondSlop = true
+          }
+          if (movedBeyondSlop) {
+            params.x = (initX + dx.toInt()).coerceIn(0, max(0, sw - pillW))
+            params.y = (initY + dy.toInt()).coerceIn((36 * dp).toInt(), max((36 * dp).toInt(), sh - pillH - (64 * dp).toInt()))
+            if (isAttached) {
+              try {
+                windowManager.updateViewLayout(view, params)
+              } catch (_: Exception) {}
+            }
           }
           true
         }
-        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        MotionEvent.ACTION_UP -> {
+          val elapsed = System.currentTimeMillis() - downTimeMs
+          if (!movedBeyondSlop && elapsed < 400L) {
+            // Clean tap/click on mini-player -> open Hadaf app immediately!
+            hide(immediate = true)
+            onPillClick()
+            return@setOnTouchListener true
+          }
           val margin = (10 * dp).toInt()
-          val mid = screenW / 2
-          val targetX = if (params.x + pillW / 2 < mid) margin else (screenW - pillW - margin)
+          val mid = sw / 2
+          val targetX = if (params.x + pillW / 2 < mid) margin else max(margin, sw - pillW - margin)
           val startX = params.x
           if (abs(targetX - startX) > 2) {
             snapAnimator?.cancel()
@@ -281,6 +303,9 @@ class HadafDoomMiniPlayer(private val context: Context) {
               start()
             }
           }
+          true
+        }
+        MotionEvent.ACTION_CANCEL -> {
           true
         }
         else -> false

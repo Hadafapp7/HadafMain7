@@ -139,7 +139,17 @@ class HadafAccessibilityService : AccessibilityService() {
     super.onCreate()
     instance = this
     prefs = getSharedPreferences(AppBlockerModule.PREFS_NAME, Context.MODE_PRIVATE)
-    miniPlayer = HadafDoomMiniPlayer(this)
+    miniPlayer = HadafDoomMiniPlayer(this) {
+      // Tapping the mini-player redirects the user directly into Hadaf!
+      lastRedirectMs = 0L
+      val now = System.currentTimeMillis()
+      val targetUri = when {
+        penaltyEndMs > now -> "mobile://penalty"
+        sessionEndMs > now -> "mobile://(tabs)/focus"
+        else -> "mobile://(tabs)"
+      }
+      redirectToHadaf(targetUri, now)
+    }
     syncStateFromPrefs()
     restoreDoomScoreWithOfflineDecay()
     mainHandler.post(backgroundTicker)
