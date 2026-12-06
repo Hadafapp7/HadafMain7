@@ -162,14 +162,25 @@ class HadafAccessibilityService : AccessibilityService() {
         evType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
     val pkg = event.packageName?.toString() ?: return
 
-    // Ignore system UI / keyboard overlays so foreground app detection stays rock-solid
-    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isTransientSystemPkg(pkg)) {
-      currentForegroundPkg = pkg
+    // CRITICAL: Ignore events emitted by our own floating mini-player overlay!
+    // Only treat Hadaf as the active app when rootInActiveWindow confirms Hadaf's Activity is actually in front.
+    if (pkg == packageName) {
+      val rootPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+      if (rootPkg == packageName) {
+        currentForegroundPkg = packageName
+        miniPlayer.hide(immediate = true)
+      }
+      return
     }
 
-    if (pkg == packageName) {
-      miniPlayer.hide()
+    // Ignore transient system UI / keyboard / popup packages so they never overwrite foreground app or flicker the pill
+    if (isTransientSystemPkg(pkg)) {
       return
+    }
+
+    // Only update foreground app & mini-player visibility on real window switches (TYPE_WINDOW_STATE_CHANGED)
+    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+      currentForegroundPkg = pkg
     }
 
     val now = System.currentTimeMillis()
@@ -180,7 +191,7 @@ class HadafAccessibilityService : AccessibilityService() {
       if (now >= penaltyEndMs) {
         onPenaltyExpired()
       } else if (penaltyBlockedPackages.contains(pkg)) {
-        miniPlayer.hide()
+        miniPlayer.hide(immediate = true)
         redirectToHadaf("mobile://penalty", now)
         return
       }
@@ -191,7 +202,7 @@ class HadafAccessibilityService : AccessibilityService() {
       if (now >= sessionEndMs) {
         onSessionExpiredInBackground()
       } else if (blockedPackages.contains(pkg)) {
-        miniPlayer.hide()
+        miniPlayer.hide(immediate = true)
         redirectToHadaf("mobile://(tabs)/focus", now)
         return
       }
@@ -199,17 +210,19 @@ class HadafAccessibilityService : AccessibilityService() {
 
     // 3) Scheduled Goal Window (-> deep link straight to /(tabs)/goals)
     if (isInScheduledWindow(pkg, now)) {
-      miniPlayer.hide()
+      miniPlayer.hide(immediate = true)
       redirectToHadaf("mobile://(tabs)/goals", now)
       return
     }
 
-    // 4) Show/hide dynamic DoomScore Mini-Player ONLY on doomscrolling social media apps
-    if (isDoomscrollApp(pkg)) {
-      val warnLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
-      miniPlayer.showOrUpdate(doomScoreFloat.roundToInt(), doomTarget, warnLeft)
-    } else if (!isTransientSystemPkg(pkg)) {
-      miniPlayer.hide()
+    // 4) Show/hide dynamic DoomScore Mini-Player ONLY on real window state changes (never on noisy content events!)
+    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+      if (isDoomscrollApp(pkg)) {
+        val warnLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
+        miniPlayer.showOrUpdate(doomScoreFloat.roundToInt(), doomTarget, warnLeft)
+      } else {
+        miniPlayer.hide(immediate = false)
+      }
     }
   }
 
@@ -217,7 +230,7 @@ class HadafAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     mainHandler.removeCallbacks(backgroundTicker)
-    miniPlayer.hide()
+    miniPlayer.destroy()
     persistDoomScore()
     instance = null
     super.onDestroy()
@@ -243,14 +256,22 @@ class HadafAccessibilityService : AccessibilityService() {
     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
     val screenOn = pm.isInteractive
 
+    // Refresh foreground package from rootInActiveWindow if available & non-transient
+    if (screenOn) {
+      val rootPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+      if (!rootPkg.isNullOrEmpty() && !isTransientSystemPkg(rootPkg)) {
+        currentForegroundPkg = rootPkg
+      }
+    }
+
     if (screenOn && currentForegroundPkg.isNotEmpty() && currentForegroundPkg != packageName) {
       if (penaltyEndMs > now && penaltyBlockedPackages.contains(currentForegroundPkg)) {
-        miniPlayer.hide()
+        miniPlayer.hide(immediate = true)
         redirectToHadaf("mobile://penalty", now)
         return
       }
       if (sessionEndMs > now && blockedPackages.contains(currentForegroundPkg)) {
-        miniPlayer.hide()
+        miniPlayer.hide(immediate = true)
         redirectToHadaf("mobile://(tabs)/focus", now)
         return
       }
@@ -532,10 +553,16 @@ class HadafAccessibilityService : AccessibilityService() {
 
   private fun isTransientSystemPkg(pkg: String): Boolean {
     val lower = pkg.lowercase()
-    return lower == "com.android.systemui" ||
+    return lower == "android" ||
+      lower == "com.android.systemui" ||
       lower.contains("inputmethod") ||
       lower.contains("honeyboard") ||
-      lower.contains("gboard")
+      lower.contains("gboard") ||
+      lower.contains("swiftkey") ||
+      lower.contains("permissioncontroller") ||
+      lower.contains("google.android.gms") ||
+      lower.contains("miui.securitycenter") ||
+      lower.contains("samsung.android.incallui")
   }
 
   private fun vibrateThreeTimes() {

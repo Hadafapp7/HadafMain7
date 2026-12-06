@@ -28,15 +28,12 @@ import kotlin.math.min
 /**
  * HadafDoomMiniPlayer
  *
- * Unique, opaque Black & White floating DoomScore pill inspired by MediaFloat's
- * edge-snapping floating capsule:
- *   - Appears ONLY on doomscrolling social media apps (Instagram, Snapchat, YouTube, TikTok, etc.)
- *   - Opaque obsidian (#0A0A0A) capsule with crisp dynamic-color border, Hadaf logo emblem,
- *     animated circular DoomScore ring, bold tabular score, and 4-bar signal meter
- *   - Smoothly transitions color from Emerald Green -> Amber -> Crimson Red based on DoomScore
- *   - During the 1-minute quit warning, pulses red with a live "QUIT 0:XX" countdown
- *   - Draggable anywhere vertically with smooth spring snap to left/right edge
- *   - Intentionally has NO cancel/close button
+ * Zero-glitch, opaque Black & White floating DoomScore pill inspired by MediaFloat:
+ *  - Attached ONCE to WindowManager and toggled via View.VISIBLE / View.GONE (never add/remove thrashing!)
+ *  - Marked IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS so it NEVER triggers self-accessibility events
+ *  - Debounced hide (450ms) so transient Android system/keyboard windows NEVER cause flicker
+ *  - Smooth ArgbEvaluator color transitions (Green -> Amber -> Red) + draggable snap-to-edge physics
+ *  - No cancel/close button
  */
 class HadafDoomMiniPlayer(private val context: Context) {
 
@@ -45,13 +42,16 @@ class HadafDoomMiniPlayer(private val context: Context) {
   private var pillView: DoomPillCanvasView? = null
   private var layoutParams: WindowManager.LayoutParams? = null
   private var isAttached = false
+  private var isShowing = false
 
   private var currentScore: Int = 0
   private var currentTarget: Int = 60
   private var warningSecondsLeft: Int = 0
   private var currentAccentColor: Int = Color.parseColor("#22C55E")
+  private var targetAccentColor: Int = Color.parseColor("#22C55E")
   private var colorAnimator: ValueAnimator? = null
   private var snapAnimator: ValueAnimator? = null
+  private var pendingHideRunnable: Runnable? = null
 
   private val evaluator = ArgbEvaluator()
   private val dp = context.resources.displayMetrics.density
@@ -60,34 +60,88 @@ class HadafDoomMiniPlayer(private val context: Context) {
 
   fun showOrUpdate(score: Int, target: Int, warningSecsLeft: Int) {
     mainHandler.post {
+      // Cancel any pending debounced hide immediately so there is ZERO flicker
+      pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
+      pendingHideRunnable = null
+
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
         return@post
       }
 
-      currentScore = score.coerceIn(0, 100)
-      currentTarget = target.coerceIn(10, 90)
-      warningSecondsLeft = max(0, warningSecsLeft)
+      val nextScore = score.coerceIn(0, 100)
+      val nextTarget = target.coerceIn(10, 90)
+      val nextWarn = max(0, warningSecsLeft)
 
-      val targetColor = computeAccentColor(currentScore, currentTarget, warningSecondsLeft > 0)
-      animateAccentColor(targetColor)
+      val changed = nextScore != currentScore || nextTarget != currentTarget || nextWarn != warningSecondsLeft
+      currentScore = nextScore
+      currentTarget = nextTarget
+      warningSecondsLeft = nextWarn
+
+      val desiredColor = computeAccentColor(currentScore, currentTarget, warningSecondsLeft > 0)
+      if (desiredColor != targetAccentColor) {
+        targetAccentColor = desiredColor
+        animateAccentColor(desiredColor)
+      }
 
       if (!isAttached) {
         attachView()
       }
-      pillView?.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
+
+      val v = pillView ?: return@post
+      if (!isShowing || v.visibility != View.VISIBLE) {
+        isShowing = true
+        v.visibility = View.VISIBLE
+        v.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
+      } else if (changed) {
+        v.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
+      }
     }
   }
 
-  fun hide() {
+  /**
+   * Hides the pill cleanly. Uses a short debounce (default 450ms) when switching apps so
+   * transient system windows (notification shade, keyboard, dialogs) never cause flicker.
+   * Pass immediate = true when opening Hadaf itself or starting a Penalty/Focus redirect.
+   */
+  fun hide(immediate: Boolean = false) {
     mainHandler.post {
-      if (!isAttached) return@post
-      try {
-        colorAnimator?.cancel()
-        snapAnimator?.cancel()
-        pillView?.let { windowManager.removeViewImmediate(it) }
-      } catch (_: Exception) {}
+      pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
+      pendingHideRunnable = null
+
+      if (!isAttached || !isShowing) return@post
+
+      if (immediate) {
+        isShowing = false
+        pillView?.visibility = View.GONE
+        return@post
+      }
+
+      val r = Runnable {
+        pendingHideRunnable = null
+        isShowing = false
+        pillView?.visibility = View.GONE
+      }
+      pendingHideRunnable = r
+      mainHandler.postDelayed(r, 450L)
+    }
+  }
+
+  /** Called only when AccessibilityService is destroyed. */
+  fun destroy() {
+    mainHandler.post {
+      pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
+      pendingHideRunnable = null
+      colorAnimator?.cancel()
+      snapAnimator?.cancel()
+      if (isAttached) {
+        try {
+          pillView?.let { windowManager.removeViewImmediate(it) }
+        } catch (_: Exception) {}
+      }
       pillView = null
+      layoutParams = null
       isAttached = false
+      isShowing = false
     }
   }
 
@@ -120,14 +174,20 @@ class HadafDoomMiniPlayer(private val context: Context) {
       addUpdateListener { anim ->
         val frac = anim.animatedValue as Float
         currentAccentColor = evaluator.evaluate(frac, startColor, newColor) as Int
-        pillView?.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
+        if (isShowing) {
+          pillView?.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
+        }
       }
       start()
     }
   }
 
   private fun attachView() {
-    val view = DoomPillCanvasView(context)
+    val view = DoomPillCanvasView(context).apply {
+      // CRITICAL: Prevent our own overlay from firing AccessibilityEvents back into HadafAccessibilityService!
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      visibility = View.VISIBLE
+    }
     val pillW = (138 * dp).toInt()
     val pillH = (48 * dp).toInt()
 
@@ -143,6 +203,7 @@ class HadafDoomMiniPlayer(private val context: Context) {
       pillH,
       overlayType,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
       PixelFormat.TRANSLUCENT
@@ -159,8 +220,10 @@ class HadafDoomMiniPlayer(private val context: Context) {
       pillView = view
       layoutParams = params
       isAttached = true
+      isShowing = true
     } catch (_: Exception) {
       isAttached = false
+      isShowing = false
     }
   }
 
@@ -225,13 +288,6 @@ class HadafDoomMiniPlayer(private val context: Context) {
     }
   }
 
-  /**
-   * Custom hardware-accelerated Canvas View for zero-glitch rendering:
-   *  - Opaque obsidian pill (#0B0B0D) with soft shadow & dynamic-color outer border
-   *  - Left: Hadaf emblem inside a live circular DoomScore progress ring
-   *  - Center: Crisp white tabular DoomScore (or pulsing QUIT 0:XX during warning)
-   *  - Right: 4-bar kinetic intensity equalizer reflecting DoomScore level
-   */
   private class DoomPillCanvasView(ctx: Context) : View(ctx) {
     private val dp = ctx.resources.displayMetrics.density
 
@@ -243,7 +299,7 @@ class HadafDoomMiniPlayer(private val context: Context) {
     private val logoBitmap: Bitmap? = loadHadafLogo(ctx)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#0A0A0A") // Strictly opaque Black
+      color = Color.parseColor("#0A0A0A")
       style = Paint.Style.FILL
     }
     private val innerHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -305,15 +361,12 @@ class HadafDoomMiniPlayer(private val context: Context) {
       val pad = 2f * dp
       val radius = (h - pad * 2) / 2f
 
-      // 1. Opaque obsidian capsule background
       pillRect.set(pad, pad, w - pad, h - pad)
       canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
 
-      // 2. Dynamic-color outer border (smooth Green -> Amber -> Red)
       borderPaint.color = accentColor
       canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
 
-      // 3. Left circular Hadaf Logo + DoomScore Progress Ring
       val ringCenterX = pad + radius
       val ringCenterY = h / 2f
       val ringR = 15.5f * dp
@@ -331,7 +384,6 @@ class HadafDoomMiniPlayer(private val context: Context) {
       ringProgressPaint.color = accentColor
       canvas.drawArc(ringRect, -90f, 360f * pct, false, ringProgressPaint)
 
-      // Draw Hadaf logo inside the ring (or crisp white H target emblem fallback)
       val logoHalf = 9.5f * dp
       if (logoBitmap != null) {
         logoRect.set(
@@ -351,7 +403,6 @@ class HadafDoomMiniPlayer(private val context: Context) {
         canvas.drawText("H", ringCenterX, ringCenterY + 4f * dp, emblemPaint)
       }
 
-      // 4. Center text: DoomScore or Warning Countdown
       val textStartX = ringCenterX + ringR + 8f * dp
       if (warningSecs > 0) {
         scorePaint.color = Color.parseColor("#FCA5A5")
@@ -371,7 +422,6 @@ class HadafDoomMiniPlayer(private val context: Context) {
         canvas.drawText(label, textStartX, h / 2f + 12f * dp, subPaint)
       }
 
-      // 5. Right 4-bar intensity equalizer (creative non-basic visual pulse)
       val barW = 3f * dp
       val barGap = 2.5f * dp
       val barsRight = w - 13f * dp
