@@ -425,7 +425,7 @@ const QUICK_TIMES = [
   { label: "3h",  mins: 180 },
 ];
 
-function AppRow({ app, index, last, maxMinutes, animKey = 0 }: {
+const AppRow = React.memo(function AppRow({ app, index, last, maxMinutes, animKey = 0 }: {
   app: any; index: number; last: boolean; maxMinutes: number; animKey?: number;
 }) {
   const percent  = maxMinutes > 0 ? Math.min(1, app.dailyMinutes / maxMinutes) : 0;
@@ -460,7 +460,7 @@ function AppRow({ app, index, last, maxMinutes, animKey = 0 }: {
       {!last && <View style={styles.appDivider} />}
     </View>
   );
-}
+});
 
 // ─── Select Apps Modal ────────────────────────────────────────────────────────
 
@@ -1631,13 +1631,23 @@ export default function HomeScreen() {
               animKey={refreshAnimKey}
               style={styles.statNumber}
             />
-            <View style={{ borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.12)", paddingTop: 8, marginTop: 8, flexDirection: "row", justifyContent: "space-between" }}>
-              <Text style={{ fontSize: 9, fontFamily: "Inter_600SemiBold", color: "rgba(255,255,255,0.5)", letterSpacing: 0.8 }}>
-                WEEKLY AVG
-              </Text>
-              <Text style={{ fontSize: 9, fontFamily: "Inter_700Bold", color: "#fff" }}>
-                {formatDuration(avgScreenTime)}
-              </Text>
+            <View style={{ borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.12)", paddingTop: 7, marginTop: 7, gap: 4 }}>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_600SemiBold", color: "rgba(255,255,255,0.5)", letterSpacing: 0.8 }}>
+                  DAILY TARGET
+                </Text>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_700Bold", color: totalScreenMinutes > targetDailyMinutes ? "#f87171" : "#4ade80" }}>
+                  {formatDuration(targetDailyMinutes)}
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_600SemiBold", color: "rgba(255,255,255,0.5)", letterSpacing: 0.8 }}>
+                  WEEKLY AVG
+                </Text>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_700Bold", color: "#fff" }}>
+                  {formatDuration(avgScreenTime)}
+                </Text>
+              </View>
             </View>
           </View>
 

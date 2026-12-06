@@ -125,6 +125,9 @@ class HadafAccessibilityService : AccessibilityService() {
   private lateinit var prefs: SharedPreferences
   private lateinit var miniPlayer: HadafDoomMiniPlayer
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+    syncStateFromPrefs()
+  }
 
   private val backgroundTicker = object : Runnable {
     override fun run() {
@@ -139,6 +142,7 @@ class HadafAccessibilityService : AccessibilityService() {
     super.onCreate()
     instance = this
     prefs = getSharedPreferences(AppBlockerModule.PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.registerOnSharedPreferenceChangeListener(prefChangeListener)
     miniPlayer = HadafDoomMiniPlayer(this) {
       // Tapping the mini-player redirects the user directly into Hadaf!
       lastRedirectMs = 0L
@@ -194,7 +198,6 @@ class HadafAccessibilityService : AccessibilityService() {
     }
 
     val now = System.currentTimeMillis()
-    syncStateFromPrefs()
 
     // 1) Active Penalty Timer (highest priority -> deep link straight to /penalty)
     if (penaltyEndMs > 0L) {
@@ -240,6 +243,7 @@ class HadafAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     mainHandler.removeCallbacks(backgroundTicker)
+    try { prefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener) } catch (_: Exception) {}
     miniPlayer.destroy()
     persistDoomScore()
     instance = null
@@ -250,7 +254,6 @@ class HadafAccessibilityService : AccessibilityService() {
 
   private fun onOneSecondTick() {
     val now = System.currentTimeMillis()
-    syncStateFromPrefs()
 
     // 1. Auto-expire Penalty Timer at exact end timestamp
     if (penaltyEndMs > 0L && now >= penaltyEndMs) {
@@ -329,7 +332,9 @@ class HadafAccessibilityService : AccessibilityService() {
         warningDeadlineMs = 0L
       }
       if (doomScoreFloat > 0f) {
-        doomScoreFloat = max(0f, doomScoreFloat - (0.5f / 60f))
+        // Asymmetric decay: decreases slower than increasing (-0.4 pt/min vs +1.0 pt/min)
+        // so short breaks don't wipe DoomScore, while real 30-60m breaks steadily recover it.
+        doomScoreFloat = max(0f, doomScoreFloat - (0.4f / 60f))
       }
     }
 
@@ -600,7 +605,7 @@ class HadafAccessibilityService : AccessibilityService() {
     val now = System.currentTimeMillis()
     if (lastTick > 0L && now > lastTick) {
       val elapsedMins = ((now - lastTick) / 60_000f).coerceAtMost(240f)
-      doomScoreFloat = max(0f, saved - elapsedMins * 0.5f)
+      doomScoreFloat = max(0f, saved - elapsedMins * 0.4f)
     } else {
       doomScoreFloat = saved.coerceIn(0f, 100f)
     }

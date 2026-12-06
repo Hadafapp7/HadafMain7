@@ -12,6 +12,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -64,6 +65,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
 import LockedOverlay from "@/components/LockedOverlay";
 import { useSubscription } from "@/hooks/useSubscription";
+import { SCREENTIME_EXCEED_BLOCK_KEY, type ScreenTimeExceedBlockConfig } from "@/lib/targetAlerts";
 import { hasUsagePermission, getDeviceUsageStats, getDailyUsageBreakdown, getPeakSocialUsageWindow, type DailyUsageBreakdownItem } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
@@ -471,7 +473,7 @@ function buildTop5AppsForRange(
   return { slots, apps };
 }
 
-function AnimatedThinLineBar({
+const AnimatedThinLineBar = React.memo(function AnimatedThinLineBar({
   minutes,
   maxSlotMinutes,
   color,
@@ -512,7 +514,7 @@ function AnimatedThinLineBar({
       ]}
     />
   );
-}
+});
 
 function ColorfulTop5AppsChartCard({
   chartData,
@@ -1157,6 +1159,8 @@ function HealthIndexBlock({
 
 // ─── 2. Goal Tracker Block (Simple, Clean Graph) ──────────────────────────────
 
+const EXCEED_BLOCK_CHOICES = ["Instagram", "YouTube", "Snapchat", "WhatsApp", "Reddit", "Twitter", "Facebook"];
+
 function GoalTrackerBlock({
   tracker,
   range,
@@ -1167,6 +1171,32 @@ function GoalTrackerBlock({
   onTargetChange: (v: number) => void;
 }) {
   const colors = useColors();
+  const [blockOnExceed, setBlockOnExceed] = useState(false);
+  const [exceedApps, setExceedApps] = useState<string[]>(["Instagram", "YouTube", "Snapchat"]);
+
+  useEffect(() => {
+    AsyncStorage.getItem(SCREENTIME_EXCEED_BLOCK_KEY)
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw) as ScreenTimeExceedBlockConfig;
+          setBlockOnExceed(Boolean(parsed?.enabled));
+          if (Array.isArray(parsed?.apps) && parsed.apps.length > 0) {
+            setExceedApps(parsed.apps);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const persistExceedConfig = (enabled: boolean, apps: string[]) => {
+    setBlockOnExceed(enabled);
+    setExceedApps(apps);
+    AsyncStorage.setItem(
+      SCREENTIME_EXCEED_BLOCK_KEY,
+      JSON.stringify({ enabled, apps })
+    ).catch(() => {});
+  };
+
   const intervals = tracker.intervals;
   const maxIntervalTarget = intervals[0]?.targetMinutes || tracker.targetPerDay;
   const maxVal = Math.max(maxIntervalTarget * 1.35, ...intervals.map((it) => it.minutes), 120);
@@ -1334,6 +1364,86 @@ function GoalTrackerBlock({
                 : `GOOD · -${fmtMin(tracker.diffMinutes)} under`}
           </Text>
         </View>
+      </View>
+
+      {/* Auto-block selected apps when daily screen time target is exceeded */}
+      <View
+        style={{
+          marginTop: 10,
+          backgroundColor: colors.surfaceContainerHigh || "#fafafa",
+          borderRadius: 16,
+          padding: 12,
+          gap: 10,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 11, fontFamily: "Inter_700Bold", color: colors.onSurface, letterSpacing: 0.4 }}>
+              AUTO-BLOCK APPS IF TARGET EXCEEDED
+            </Text>
+            <Text style={{ fontSize: 10, fontFamily: "Inter_500Medium", color: colors.outline, marginTop: 2 }}>
+              {blockOnExceed
+                ? `Blocks ${exceedApps.length} selected app${exceedApps.length !== 1 ? "s" : ""} until midnight if you pass ${fmtShort(tracker.targetPerDay)}`
+                : "Turn on to automatically lock distracting apps if you cross your daily limit"}
+            </Text>
+          </View>
+          <Switch
+            value={blockOnExceed}
+            onValueChange={(val) => {
+              Haptics.selectionAsync();
+              persistExceedConfig(val, exceedApps);
+            }}
+            trackColor={{ false: "#d4d4d8", true: "#000000" }}
+            thumbColor="#ffffff"
+          />
+        </View>
+
+        {blockOnExceed && (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {EXCEED_BLOCK_CHOICES.map((appName) => {
+              const selected = exceedApps.includes(appName);
+              return (
+                <TouchableOpacity
+                  key={appName}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    const next = selected
+                      ? exceedApps.filter((a) => a !== appName)
+                      : [...exceedApps, appName];
+                    persistExceedConfig(true, next);
+                  }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 999,
+                    backgroundColor: selected ? "#000000" : "#ffffff",
+                    borderWidth: 1,
+                    borderColor: selected ? "#000000" : "#e4e4e7",
+                  }}
+                >
+                  <MaterialIcons
+                    name={selected ? "block" : "add"}
+                    size={12}
+                    color={selected ? "#ffffff" : "#71717a"}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontFamily: "Inter_600SemiBold",
+                      color: selected ? "#ffffff" : "#27272a",
+                    }}
+                  >
+                    {appName}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
       </View>
     </View>
   );

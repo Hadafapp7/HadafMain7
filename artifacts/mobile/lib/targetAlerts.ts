@@ -1,9 +1,22 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
 
-import { isNativeNetworkConnected, showNativeNotification } from "../modules/hadaf-native/src";
+import {
+  isNativeNetworkConnected,
+  isNativeSessionActive,
+  KNOWN_APPS,
+  showNativeNotification,
+  startNativeSession,
+} from "../modules/hadaf-native/src";
 import { queueNotificationOffline } from "./guiltNotifications";
 import { localDayKey } from "./usageStats";
+
+export const SCREENTIME_EXCEED_BLOCK_KEY = "@hadaf/screentime_exceed_block_v1";
+
+export interface ScreenTimeExceedBlockConfig {
+  enabled: boolean;
+  apps: string[]; // app names like ["Instagram", "YouTube", "Snapchat"]
+}
 
 let Notifications: any = null;
 try {
@@ -98,15 +111,41 @@ export async function checkAndNotifyTargetAlerts(params: {
 
   if (
     targetDailyMinutes > 0 &&
-    totalScreenMinutes > targetDailyMinutes &&
-    !state.screenTimeAlerted
+    totalScreenMinutes > targetDailyMinutes
   ) {
-    state.screenTimeAlerted = true;
-    changed = true;
-    await fireAlertNotification(
-      "⚠️ Screen Time Target Exceeded",
-      `You've spent ${fmtMins(totalScreenMinutes)} on social/gaming apps today — past your ${fmtMins(targetDailyMinutes)} daily limit. Lock in a Focus Session!`
-    );
+    // Auto-block user-selected apps if they opted into target-exceeded blocking on Analytics
+    try {
+      const cfgRaw = await AsyncStorage.getItem(SCREENTIME_EXCEED_BLOCK_KEY);
+      if (cfgRaw) {
+        const cfg = JSON.parse(cfgRaw) as ScreenTimeExceedBlockConfig;
+        if (cfg?.enabled && Array.isArray(cfg.apps) && cfg.apps.length > 0 && !isNativeSessionActive()) {
+          const pkgIds = Array.from(
+            new Set(
+              cfg.apps.flatMap((name) =>
+                Object.entries(KNOWN_APPS)
+                  .filter(([, v]) => v.name.toLowerCase() === name.toLowerCase())
+                  .map(([pkg]) => pkg)
+              )
+            )
+          );
+          if (pkgIds.length > 0) {
+            const now = new Date();
+            const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
+            const minsUntilMidnight = Math.max(15, Math.ceil((midnight.getTime() - now.getTime()) / 60_000));
+            await startNativeSession(pkgIds, minsUntilMidnight);
+          }
+        }
+      }
+    } catch {}
+
+    if (!state.screenTimeAlerted) {
+      state.screenTimeAlerted = true;
+      changed = true;
+      await fireAlertNotification(
+        "⚠️ Screen Time Target Exceeded",
+        `You've spent ${fmtMins(totalScreenMinutes)} on social/gaming apps today — past your ${fmtMins(targetDailyMinutes)} daily limit. Lock in a Focus Session!`
+      );
+    }
   }
 
   if (
