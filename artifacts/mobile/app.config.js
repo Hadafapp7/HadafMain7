@@ -69,6 +69,16 @@ module.exports = ({ config }) => ({
           deploymentTarget: "16.0",
         },
         android: {
+          enableProguardInReleaseBuilds: true,
+          enableShrinkResourcesInReleaseBuilds: true,
+          extraProguardRules: [
+            "-keep class com.hadaf.hadafnative.** { *; }",
+            "-keep class expo.modules.** { *; }",
+            "-keep class com.revenuecat.** { *; }",
+            "-keep class com.swmansion.reanimated.** { *; }",
+            "-dontwarn com.facebook.react.**",
+            "-dontwarn expo.modules.**",
+          ].join("\n"),
           packagingOptions: {
             exclude: ["META-INF/versions/9/OSGI-INF/MANIFEST.MF"],
           },

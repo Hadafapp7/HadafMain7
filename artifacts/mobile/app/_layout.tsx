@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { router } from "expo-router";
+import { router, usePathname } from "expo-router";
 import {
   Inter_400Regular,
   Inter_500Medium,
@@ -67,6 +67,14 @@ function RootLayoutNav() {
   const { isLoaded, isSignedIn, getToken } = useAuth();
   const appQueryClient = useQueryClient();
   const { done: onboardingDone } = useOnboarding();
+  const pathname = usePathname();
+  const [cachedProfileOk, setCachedProfileOk] = React.useState<boolean | null>(null);
+
+  useEffect(() => {
+    AsyncStorage.getItem("@hadaf/profile_complete_v1")
+      .then((v) => setCachedProfileOk(v === "true"))
+      .catch(() => setCachedProfileOk(false));
+  }, []);
 
   // A profile is complete once we know the user's name and email (phone sign-ups start without an email).
   const { data: me, isLoading: meLoading, isError: meError } = useQuery({
@@ -75,10 +83,25 @@ function RootLayoutNav() {
     retry: false,
     queryFn: () => customFetch<any>("/api/users/me"),
   });
-  const profileComplete = meError || Boolean(me?.email && String(me?.name ?? "").trim());
+
+  const serverProfileComplete = Boolean(me?.email && String(me?.name ?? "").trim());
+  useEffect(() => {
+    if (serverProfileComplete) {
+      setCachedProfileOk(true);
+      AsyncStorage.setItem("@hadaf/profile_complete_v1", "true").catch(() => {});
+    }
+  }, [serverProfileComplete]);
+
+  // Never freeze on loading if offline or returning from Recents kill when profile was already completed!
+  const profileComplete = Boolean(cachedProfileOk || meError || serverProfileComplete);
+  const stillBlockingOnMe = Boolean(isSignedIn && meLoading && !cachedProfileOk);
 
   useEffect(() => {
-    if (isLoaded && !isSignedIn) appQueryClient.removeQueries({ queryKey: ["userMe"] });
+    if (isLoaded && !isSignedIn) {
+      appQueryClient.removeQueries({ queryKey: ["userMe"] });
+      setCachedProfileOk(false);
+      AsyncStorage.removeItem("@hadaf/profile_complete_v1").catch(() => {});
+    }
   }, [isLoaded, isSignedIn, appQueryClient]);
 
   useEffect(() => {
@@ -86,42 +109,52 @@ function RootLayoutNav() {
   }, [getToken]);
 
   useEffect(() => {
+    if (!isLoaded || onboardingDone === null || stillBlockingOnMe) return;
     if (!isSignedIn || !profileComplete || Platform.OS === "web") return;
 
     const checkActiveLockOrFocus = async () => {
-      // Track last active timestamp for dynamic 3-day inactivity notification
       AsyncStorage.setItem("@hadaf/last_active_at_v1", String(Date.now())).catch(() => {});
 
       // 1. Active Penalty Timer takes top priority -> route straight to /penalty
       const pen = getNativePenaltyStatus();
       if (pen.active && pen.remainingMs > 0) {
-        router.replace("/penalty" as any);
+        if (pathname !== "/penalty") {
+          router.replace("/penalty" as any);
+        }
         return;
       }
 
-      // 2. Active or recently finished Focus Session (survives removing Hadaf from recents!)
-      try {
-        const raw = await AsyncStorage.getItem("@hadaf/active_focus_session_v1");
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed.endTimeMs === "number") {
-            router.replace("/(tabs)/focus" as any);
-            return;
+      // 2. Active or recently finished Focus Session (survives removing Hadaf from recents & offline!)
+      let hasFocusSession = isNativeSessionActive();
+      if (!hasFocusSession) {
+        try {
+          const raw = await AsyncStorage.getItem("@hadaf/active_focus_session_v1");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.endTimeMs === "number") {
+              hasFocusSession = true;
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
-      if (isNativeSessionActive()) {
+      if (hasFocusSession && pathname !== "/focus" && pathname !== "/(tabs)/focus") {
         router.replace("/(tabs)/focus" as any);
       }
     };
 
-    void checkActiveLockOrFocus();
+    // Slight defer so Expo Router's navigator is 100% mounted before replacing route (prevents cold-start freeze/glitch!)
+    const t = setTimeout(() => {
+      void checkActiveLockOrFocus();
+    }, 120);
     const sub = AppState.addEventListener("change", (next) => {
       if (next === "active") void checkActiveLockOrFocus();
     });
-    return () => sub.remove();
-  }, [isSignedIn, profileComplete]);
+    return () => {
+      clearTimeout(t);
+      sub.remove();
+    };
+  }, [isLoaded, onboardingDone, stillBlockingOnMe, isSignedIn, profileComplete, pathname]);
 
   useEffect(() => {
     if (isSignedIn) {
@@ -136,7 +169,7 @@ function RootLayoutNav() {
     }
   }, [isSignedIn]);
 
-  if (!isLoaded || onboardingDone === null || (isSignedIn && meLoading)) {
+  if (!isLoaded || onboardingDone === null || stillBlockingOnMe) {
     return <AppLoadingScreen />;
   }
 

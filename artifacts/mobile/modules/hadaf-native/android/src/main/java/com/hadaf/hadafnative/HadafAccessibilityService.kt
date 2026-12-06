@@ -262,6 +262,16 @@ class HadafAccessibilityService : AccessibilityService() {
       onSessionExpiredInBackground()
     }
 
+    // 2.5 Keep persistent, un-dismissable live timer notification firmly pinned in the status bar
+    // (survives removing Hadaf from recents, offline mode, and immediately re-pins if user tries to swipe it away!)
+    if (penaltyEndMs > now) {
+      val remSecs = ((penaltyEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
+      updatePinnedTimerNotification(isPenalty = true, remSecs = remSecs, endMs = penaltyEndMs)
+    } else if (sessionEndMs > now) {
+      val remSecs = ((sessionEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
+      updatePinnedTimerNotification(isPenalty = false, remSecs = remSecs, endMs = sessionEndMs)
+    }
+
     // 3. Re-enforce block if user somehow lingered in a blocked app
     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
     val screenOn = pm.isInteractive
@@ -397,6 +407,7 @@ class HadafAccessibilityService : AccessibilityService() {
     try {
       val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       mgr.cancel(997)
+      mgr.cancel(999)
     } catch (_: Exception) {}
 
     postAlertNotification(
@@ -435,33 +446,89 @@ class HadafAccessibilityService : AccessibilityService() {
     }
   }
 
-  // ── Deep-link Redirect ────────────────────────────────────────────────────
+  // ── Smooth Cold-Start-Safe Redirect (never spams or freezes Expo Router!) ──
 
   private fun redirectToHadaf(deepLinkUri: String, now: Long) {
-    if (now - lastRedirectMs < 350L) return
+    // 1.5s cooldown prevents repeated re-launches while Hadaf is cold-starting from Recents kill
+    if (now - lastRedirectMs < 1500L) return
     lastRedirectMs = now
+
+    try {
+      val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+      }
+      if (launchIntent != null) {
+        startActivity(launchIntent)
+        return
+      }
+    } catch (_: Exception) {}
 
     try {
       val uriIntent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLinkUri)).apply {
         setPackage(packageName)
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
       }
       startActivity(uriIntent)
-      return
     } catch (_: Exception) {}
+  }
 
-    // Fallback to main launcher intent
+  private fun updatePinnedTimerNotification(isPenalty: Boolean, remSecs: Int, endMs: Long) {
     try {
-      val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
+      val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      val channelId = "hadaf_live_timer_channel_v3"
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val ch = NotificationChannel(channelId, "Hadaf Live Timer", NotificationManager.IMPORTANCE_LOW).apply {
+          description = "Persistent countdown timer for Focus, Goal, and Penalty sessions"
+          setShowBadge(false)
+          setSound(null, null)
+          enableVibration(false)
+          lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+        }
+        mgr.createNotificationChannel(ch)
       }
-      launchIntent?.let { startActivity(it) }
+
+      val hrs = remSecs / 3600
+      val mins = (remSecs % 3600) / 60
+      val secs = remSecs % 60
+      val clockStr = if (hrs > 0) {
+        String.format("%02d:%02d:%02d", hrs, mins, secs)
+      } else {
+        String.format("%02d:%02d", mins, secs)
+      }
+      val endClockStr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(endMs))
+      val titleStr = if (isPenalty) "PENALTY · $clockStr" else clockStr
+      val bodyStr = if (isPenalty) "Apps locked until $endClockStr" else "Focus active · Ends at $endClockStr"
+
+      val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      }
+      val pi = PendingIntent.getActivity(this, 999, launchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+      val notif = NotificationCompat.Builder(this, channelId)
+        .setSmallIcon(AppBlockerModule.getStatusBarSmallIcon(this))
+        .setLargeIcon(AppBlockerModule.getHourglassBitmap())
+        .setColor(if (isPenalty) 0xFF0A0A0A.toInt() else 0xFF5B5CEB.toInt())
+        .setContentTitle(titleStr)
+        .setContentText(bodyStr)
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setOngoing(true)
+        .setAutoCancel(false)
+        .setShowWhen(false)
+        .setOnlyAlertOnce(true)
+        .setSound(null)
+        .setDefaults(0)
+        .setContentIntent(pi)
+        .build()
+
+      // Enforce non-clearable ongoing flags so sliding it away cannot dismiss it
+      notif.flags = notif.flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
+      mgr.notify(999, notif)
     } catch (_: Exception) {}
   }
 

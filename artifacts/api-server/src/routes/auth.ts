@@ -32,7 +32,8 @@ function getSnsClient(): SNSClient | null {
  *   4. AWS SNS Transactional SMS (200+ countries globally; omits alphanumeric SenderID for +1 US/CA where carriers block it)
  */
 async function sendOtpSms(e164Phone: string, code: string, country?: string): Promise<boolean> {
-  const message = `Use OTP ${code} to log into your Hadaf account. Do not share it with anyone.`;
+  // Strictly <= 160 GSM-7 characters (61 chars = guaranteed 1 single SMS segment for lowest Twilio cost!)
+  const message = `Use OTP ${code} to log into Hadaf. Valid 5 min. Do not share.`;
   const digitsOnly = e164Phone.replace(/\D/g, "");
   const normalizedE164 = `+${digitsOnly}`;
 
@@ -170,11 +171,25 @@ async function sendOtpSms(e164Phone: string, code: string, country?: string): Pr
   }
 }
 
-// ───────────── Phone one-time codes (a fresh random code for every sign-in) ─────────────
+// ───────────── Phone one-time codes (cost-optimized for Twilio) ─────────────
 const OTP_TTL_MS = 5 * 60_000;
-const OTP_RESEND_MS = 5_000;
+const OTP_RESEND_MS = 60_000; // 60s cooldown prevents accidental double-tap SMS charges
 const OTP_MAX_ATTEMPTS = 5;
+const MAX_SMS_PER_PHONE_PER_DAY = 3; // Max 3 OTP SMS per phone number per 24h
+const MAX_SMS_PER_IP_PER_HOUR = 6;   // Max 6 OTP SMS per IP per hour
+const GLOBAL_DAILY_SMS_CAP = Number(process.env.TWILIO_DAILY_SMS_CAP || 100);
+
 const otpStore = new Map<string, { code: string; expires: number; createdAt: number; attempts: number; country?: string }>();
+const phoneDailyCount = new Map<string, { day: string; count: number }>();
+const ipHourlyCount = new Map<string, { hourKey: string; count: number }>();
+let globalDailySms = { day: "", count: 0 };
+
+function todayUtcKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+function hourUtcKey(): string {
+  return new Date().toISOString().slice(0, 13);
+}
 
 /**
  * Returns devOtp as autofill fallback unless OTP_RETURN_IN_RESPONSE=false.
@@ -191,22 +206,56 @@ router.post("/auth/phone-otp/request", async (req, res) => {
     return;
   }
 
+  const now = Date.now();
   const previous = otpStore.get(digits);
-  if (previous && Date.now() - previous.createdAt < OTP_RESEND_MS) {
-    res.status(429).json({ error: "Please wait a few seconds before requesting another code." });
+  if (previous && now - previous.createdAt < OTP_RESEND_MS) {
+    const waitSecs = Math.ceil((OTP_RESEND_MS - (now - previous.createdAt)) / 1000);
+    res.status(429).json({ error: `Please wait ${waitSecs}s before requesting another code.` });
+    return;
+  }
+
+  // Cost-protection: per-phone daily limit (max 3/day)
+  const dayKey = todayUtcKey();
+  const pRec = phoneDailyCount.get(digits);
+  if (pRec && pRec.day === dayKey && pRec.count >= MAX_SMS_PER_PHONE_PER_DAY) {
+    res.status(429).json({ error: "Daily OTP limit reached for this number. Please try again tomorrow." });
+    return;
+  }
+
+  // Cost-protection: per-IP hourly limit (max 6/hour)
+  const clientIp = String(req.headers["x-forwarded-for"] || req.ip || "unknown").split(",")[0].trim();
+  const hrKey = hourUtcKey();
+  const ipRec = ipHourlyCount.get(clientIp);
+  if (ipRec && ipRec.hourKey === hrKey && ipRec.count >= MAX_SMS_PER_IP_PER_HOUR) {
+    res.status(429).json({ error: "Too many OTP requests from this network. Please wait an hour." });
+    return;
+  }
+
+  // Cost-protection: global daily SMS circuit breaker
+  if (globalDailySms.day !== dayKey) {
+    globalDailySms = { day: dayKey, count: 0 };
+  }
+  if (globalDailySms.count >= GLOBAL_DAILY_SMS_CAP) {
+    res.status(503).json({ error: "SMS service temporarily at daily capacity. Please try again later." });
     return;
   }
 
   const code = String(randomInt(100000, 1000000));
-  otpStore.set(digits, { code, expires: Date.now() + OTP_TTL_MS, createdAt: Date.now(), attempts: 0, country });
+  otpStore.set(digits, { code, expires: now + OTP_TTL_MS, createdAt: now, attempts: 0, country });
   console.log(`[Auth] One-time code for +${digits}: ${code} (valid 5 minutes)`);
 
-  // Attempt real SMS delivery via AWS SNS (appears in user's SMS inbox under HADAFAPP / HADAF-APP)
   const smsDelivered = await sendOtpSms(`+${digits}`, code, country);
+
+  if (smsDelivered) {
+    phoneDailyCount.set(digits, { day: dayKey, count: (pRec && pRec.day === dayKey ? pRec.count : 0) + 1 });
+    ipHourlyCount.set(clientIp, { hourKey: hrKey, count: (ipRec && ipRec.hourKey === hrKey ? ipRec.count : 0) + 1 });
+    globalDailySms.count += 1;
+  }
 
   res.json({
     sent: true,
     smsDelivered,
+    resendAfterSeconds: Math.round(OTP_RESEND_MS / 1000),
     ...(exposeOtpInResponse() ? { devOtp: code } : {}),
   });
 });
