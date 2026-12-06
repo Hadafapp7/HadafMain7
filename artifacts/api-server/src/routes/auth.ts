@@ -171,6 +171,79 @@ async function sendOtpSms(e164Phone: string, code: string, country?: string): Pr
   }
 }
 
+/**
+ * Send OTP via Twilio Verify v2 (proper branded app OTP: "Hadaf", global + India DLT routes,
+ * built-in Fraud Guard, $0/mo phone number rental!).
+ */
+async function sendTwilioVerifyOtp(e164Phone: string): Promise<boolean> {
+  const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const token = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const verifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
+  if (!sid || !token || !verifySid) return false;
+
+  const digitsOnly = e164Phone.replace(/\D/g, "");
+  const normalizedE164 = `+${digitsOnly}`;
+  try {
+    const form = new URLSearchParams();
+    form.append("To", normalizedE164);
+    form.append("Channel", "sms");
+    const basicAuth = Buffer.from(`${sid}:${token}`).toString("base64");
+    const resp = await fetch(
+      `https://verify.twilio.com/v2/Services/${encodeURIComponent(verifySid)}/Verifications`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: form.toString(),
+      }
+    );
+    const json: any = await resp.json().catch(() => ({}));
+    if (resp.ok && json?.sid) {
+      console.log(`[Auth SMS] Sent branded Hadaf OTP via Twilio Verify to ${normalizedE164} (sid=${json.sid})`);
+      return true;
+    }
+    console.warn("[Auth SMS] Twilio Verify send failed:", json?.message ?? resp.status);
+    return false;
+  } catch (err: any) {
+    console.warn("[Auth SMS] Twilio Verify send error:", err?.message ?? err);
+    return false;
+  }
+}
+
+async function checkTwilioVerifyOtp(e164Phone: string, code: string): Promise<boolean> {
+  const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const token = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const verifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
+  if (!sid || !token || !verifySid) return false;
+
+  const digitsOnly = e164Phone.replace(/\D/g, "");
+  const normalizedE164 = `+${digitsOnly}`;
+  try {
+    const form = new URLSearchParams();
+    form.append("To", normalizedE164);
+    form.append("Code", code);
+    const basicAuth = Buffer.from(`${sid}:${token}`).toString("base64");
+    const resp = await fetch(
+      `https://verify.twilio.com/v2/Services/${encodeURIComponent(verifySid)}/VerificationCheck`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: form.toString(),
+      }
+    );
+    const json: any = await resp.json().catch(() => ({}));
+    return resp.ok && json?.status === "approved";
+  } catch (err: any) {
+    console.warn("[Auth SMS] Twilio Verify check error:", err?.message ?? err);
+    return false;
+  }
+}
+
 // ───────────── Phone one-time codes (cost-optimized for Twilio) ─────────────
 const OTP_TTL_MS = 5 * 60_000;
 const OTP_RESEND_MS = 60_000; // 60s cooldown prevents accidental double-tap SMS charges
@@ -179,7 +252,10 @@ const MAX_SMS_PER_PHONE_PER_DAY = 3; // Max 3 OTP SMS per phone number per 24h
 const MAX_SMS_PER_IP_PER_HOUR = 6;   // Max 6 OTP SMS per IP per hour
 const GLOBAL_DAILY_SMS_CAP = Number(process.env.TWILIO_DAILY_SMS_CAP || 100);
 
-const otpStore = new Map<string, { code: string; expires: number; createdAt: number; attempts: number; country?: string }>();
+const otpStore = new Map<
+  string,
+  { code: string; provider: "twilio_verify" | "local"; expires: number; createdAt: number; attempts: number; country?: string }
+>();
 const phoneDailyCount = new Map<string, { day: string; count: number }>();
 const ipHourlyCount = new Map<string, { hourKey: string; count: number }>();
 let globalDailySms = { day: "", count: 0 };
@@ -240,11 +316,33 @@ router.post("/auth/phone-otp/request", async (req, res) => {
     return;
   }
 
-  const code = String(randomInt(100000, 1000000));
-  otpStore.set(digits, { code, expires: now + OTP_TTL_MS, createdAt: now, attempts: 0, country });
-  console.log(`[Auth] One-time code for +${digits}: ${code} (valid 5 minutes)`);
+  // 1. Try Twilio Verify first (branded "Hadaf" app OTP, zero phone rental, global + India DLT)
+  const sentViaVerify = await sendTwilioVerifyOtp(`+${digits}`);
+  let smsDelivered = sentViaVerify;
+  let code = "";
 
-  const smsDelivered = await sendOtpSms(`+${digits}`, code, country);
+  if (sentViaVerify) {
+    otpStore.set(digits, {
+      code: "",
+      provider: "twilio_verify",
+      expires: now + OTP_TTL_MS,
+      createdAt: now,
+      attempts: 0,
+      country,
+    });
+  } else {
+    code = String(randomInt(100000, 1000000));
+    otpStore.set(digits, {
+      code,
+      provider: "local",
+      expires: now + OTP_TTL_MS,
+      createdAt: now,
+      attempts: 0,
+      country,
+    });
+    console.log(`[Auth] Fallback one-time code for +${digits}: ${code} (valid 5 minutes)`);
+    smsDelivered = await sendOtpSms(`+${digits}`, code, country);
+  }
 
   if (smsDelivered) {
     phoneDailyCount.set(digits, { day: dayKey, count: (pRec && pRec.day === dayKey ? pRec.count : 0) + 1 });
@@ -256,7 +354,7 @@ router.post("/auth/phone-otp/request", async (req, res) => {
     sent: true,
     smsDelivered,
     resendAfterSeconds: Math.round(OTP_RESEND_MS / 1000),
-    ...(exposeOtpInResponse() ? { devOtp: code } : {}),
+    ...(!sentViaVerify && exposeOtpInResponse() ? { devOtp: code } : {}),
   });
 });
 
@@ -287,7 +385,14 @@ router.post("/auth/phone-login", async (req, res) => {
     res.status(400).json({ error: "Too many wrong attempts. Please request a new code." });
     return;
   }
-  if (submittedOtp !== entry.code) {
+
+  if (entry.provider === "twilio_verify") {
+    const approved = await checkTwilioVerifyOtp(`+${cleanPhone}`, submittedOtp);
+    if (!approved) {
+      res.status(400).json({ error: "Incorrect code. Please try again." });
+      return;
+    }
+  } else if (submittedOtp !== entry.code) {
     res.status(400).json({ error: "Incorrect code. Please try again." });
     return;
   }
