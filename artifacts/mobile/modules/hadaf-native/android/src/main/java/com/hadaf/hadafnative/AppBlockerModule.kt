@@ -579,13 +579,13 @@ class AppBlockerModule : Module() {
       smsConsentReceiver = receiver
       val filter = IntentFilter(SmsRetriever.SMS_RETRIEVED_ACTION)
       try {
-        ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-      } catch (_: Exception) {
-        try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          ctx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
           @Suppress("UnspecifiedRegisterReceiverFlag")
           ctx.registerReceiver(receiver, filter)
-        } catch (_: Exception) {}
-      }
+        }
+      } catch (_: Exception) {}
 
       try {
         // null sender = works with ANY SMS sender (Twilio Verify, Indian DLT shortcodes like 56161703, AWS SNS, etc.)
