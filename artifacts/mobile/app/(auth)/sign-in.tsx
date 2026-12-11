@@ -21,6 +21,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
+import * as Location from "expo-location";
 
 import BrandLogo from "@/components/BrandLogo";
 import KeyboardFloatingPreview, { useKeyboardState } from "@/components/KeyboardFloatingPreview";
@@ -45,9 +46,11 @@ export default function SignInScreen() {
   const [step, setStep] = useState<"identifier" | "otp">("identifier");
   const [email, setEmail] = useState("");
   
-  // Country & split phone states (Point 4: ask user's country during signup to sync pricing & SMS)
+  // Country & split phone states (Point 4 & Point 6: bottom-sheet location access to auto-detect country + save live location)
   const [selectedCountry, setSelectedCountry] = useState<CountryOption>(COUNTRY_OPTIONS[0]);
   const [showCountryPicker, setShowCountryPicker] = useState(false);
+  const [showLocationSheet, setShowLocationSheet] = useState(false);
+  const [locatingCountry, setLocatingCountry] = useState(false);
   const [countryCode, setCountryCode] = useState("+91");
   const [phoneDigits, setPhoneDigits] = useState("");
   const selectedCountryRef = useRef<CountryOption>(COUNTRY_OPTIONS[0]);
@@ -55,6 +58,56 @@ export default function SignInScreen() {
     selectedCountryRef.current = selectedCountry;
     AsyncStorage.setItem(USER_COUNTRY_STORAGE_KEY, selectedCountry.code).catch(() => {});
   }, [selectedCountry]);
+
+  // Point 6: Show bottom sheet asking for location access on signup country step
+  useEffect(() => {
+    if (Platform.OS === "web" || step !== "identifier") return;
+    AsyncStorage.getItem("@hadaf/location_prompt_seen_v1")
+      .then((seen) => {
+        if (!seen) {
+          setTimeout(() => setShowLocationSheet(true), 450);
+        }
+      })
+      .catch(() => {});
+  }, [step]);
+
+  const handleAllowLocationForCountry = async () => {
+    setLocatingCountry(true);
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      await AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1");
+      if (status === "granted") {
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        const geo = await Location.reverseGeocodeAsync({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        });
+        const first = geo?.[0];
+        const iso = (first?.isoCountryCode || "").toUpperCase();
+        const matched = COUNTRY_OPTIONS.find((c) => c.code.toUpperCase() === iso);
+        if (matched) {
+          setSelectedCountry(matched);
+          setCountryCode(matched.dialCode);
+        }
+        // Store live location to sync to database immediately after login/signup
+        await AsyncStorage.setItem(
+          "@hadaf/pending_location_v1",
+          JSON.stringify({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            city: first?.city || first?.subregion || first?.region || null,
+            country: iso || matched?.code || selectedCountryRef.current.code,
+          })
+        );
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+    } catch (e) {
+      console.log("[SignIn] Location auto-detect skipped:", e);
+    } finally {
+      setLocatingCountry(false);
+      setShowLocationSheet(false);
+    }
+  };
 
   const handleSelectCountry = (c: CountryOption) => {
     Haptics.selectionAsync();
@@ -1107,6 +1160,83 @@ export default function SignInScreen() {
           }}
           insideKeyboardAvoiding
         />
+
+        {/* Point 6: Bottom-Sheet Location Access Prompt to Auto-Detect Country & Sync Live Location */}
+        <Modal
+          visible={showLocationSheet}
+          transparent
+          animationType="slide"
+          onRequestClose={() => {
+            AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
+            setShowLocationSheet(false);
+          }}
+        >
+          <Pressable
+            style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" }}
+            onPress={() => {
+              AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
+              setShowLocationSheet(false);
+            }}
+          >
+            <Pressable
+              style={{
+                backgroundColor: "#FFFFFF",
+                borderTopLeftRadius: 28,
+                borderTopRightRadius: 28,
+                paddingHorizontal: 24,
+                paddingTop: 14,
+                paddingBottom: Math.max(24, insets.bottom + 16),
+                alignItems: "center",
+                gap: 10,
+              }}
+              onPress={(e) => e.stopPropagation()}
+            >
+              <View style={{ width: 40, height: 4, borderRadius: 2, backgroundColor: "#E4E4E7", marginBottom: 6 }} />
+              <View style={{ width: 50, height: 50, borderRadius: 25, backgroundColor: "#0A0A0A", alignItems: "center", justifyContent: "center" }}>
+                <MaterialCommunityIcons name="map-marker-radius" size={26} color="#FFFFFF" />
+              </View>
+              <Text style={{ fontSize: 19, fontFamily: "Inter_700Bold", color: "#0A0A0A", textAlign: "center" }}>
+                Auto-Detect Your Country
+              </Text>
+              <Text style={{ fontSize: 13, fontFamily: "Inter_500Medium", color: "#71717A", textAlign: "center", lineHeight: 19 }}>
+                Allow location access so Hadaf can automatically fill your country code, regional pricing, and keep your account synced.
+              </Text>
+              <TouchableOpacity
+                style={{
+                  width: "100%",
+                  height: 50,
+                  borderRadius: 999,
+                  backgroundColor: "#0A0A0A",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  marginTop: 6,
+                }}
+                activeOpacity={0.85}
+                disabled={locatingCountry}
+                onPress={handleAllowLocationForCountry}
+              >
+                {locatingCountry ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={{ color: "#FFFFFF", fontSize: 13, fontFamily: "Inter_700Bold", letterSpacing: 1 }}>
+                    ALLOW LOCATION ACCESS
+                  </Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ paddingVertical: 8 }}
+                onPress={() => {
+                  AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
+                  setShowLocationSheet(false);
+                }}
+              >
+                <Text style={{ color: "#71717A", fontSize: 13, fontFamily: "Inter_600SemiBold" }}>
+                  Choose Country Manually
+                </Text>
+              </TouchableOpacity>
+            </Pressable>
+          </Pressable>
+        </Modal>
       </View>
     </KeyboardAvoidingView>
   );

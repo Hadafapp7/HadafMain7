@@ -8,7 +8,9 @@ export const LIMITED_MAX_FOCUS_MINUTES = null;
 export const LIMITED_MAX_FOCUS_SESSIONS_PER_DAY = null;
 
 export const INDIA_MONTHLY_PRICE_INR = 299;
-export const GLOBAL_MONTHLY_PRICE_USD = 10;
+export const INDIA_YEARLY_PRICE_INR = 599;
+export const GLOBAL_MONTHLY_PRICE_USD = 9.99;
+export const GLOBAL_YEARLY_PRICE_USD = 17.99;
 
 export type PlanKind = "pro" | "trial" | "limited";
 
@@ -18,6 +20,8 @@ export interface RegionalPricing {
   currency: "INR" | "USD";
   monthlyAmount: number;
   monthlyPriceLabel: string;
+  yearlyAmount: number;
+  yearlyPriceLabel: string;
 }
 
 export interface PlanInfo {
@@ -70,6 +74,8 @@ export function resolveRegionalPricing(opts?: {
       currency: "INR",
       monthlyAmount: INDIA_MONTHLY_PRICE_INR,
       monthlyPriceLabel: `₹${INDIA_MONTHLY_PRICE_INR}`,
+      yearlyAmount: INDIA_YEARLY_PRICE_INR,
+      yearlyPriceLabel: `₹${INDIA_YEARLY_PRICE_INR}`,
     };
   }
   return {
@@ -78,6 +84,8 @@ export function resolveRegionalPricing(opts?: {
     currency: "USD",
     monthlyAmount: GLOBAL_MONTHLY_PRICE_USD,
     monthlyPriceLabel: `$${GLOBAL_MONTHLY_PRICE_USD}`,
+    yearlyAmount: GLOBAL_YEARLY_PRICE_USD,
+    yearlyPriceLabel: `$${GLOBAL_YEARLY_PRICE_USD}`,
   };
 }
 

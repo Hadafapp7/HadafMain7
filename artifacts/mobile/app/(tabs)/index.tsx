@@ -61,6 +61,7 @@ import {
   hasUsagePermission,
   requestUsagePermission,
   setNativeDoomScoreTarget,
+  syncInitialNativeDoomScore,
 } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
@@ -1063,10 +1064,16 @@ export default function HomeScreen() {
       })
       .catch(() => {});
 
-    const live = getLiveDoomScore();
-    if (live) setLiveNativeDoom(live.score);
+    const refreshLiveDoom = () => {
+      const live = getLiveDoomScore();
+      if (live) setLiveNativeDoom(live.score);
+    };
+    refreshLiveDoom();
+    // Point 2: Stream-sync DoomScore every 2s so Home card & floating mini-player stay 100% in sync on every phone
+    const doomPoll = setInterval(refreshLiveDoom, 2000);
 
     void loadLocalGoalSyncState();
+    return () => clearInterval(doomPoll);
   }, [loadLocalGoalSyncState]);
 
   const handleSaveTargetDoomScore = (target: number) => {
@@ -1516,10 +1523,17 @@ export default function HomeScreen() {
     return Math.min(100, Math.round((mins / maxSocialLimit) * 100));
   }
 
-  // Point 6: Continuous DoomScore synced directly with native AccessibilityService engine
-  // (increases continuously while on social media, decreases when off social media)
+  // Point 1 & 2: Monotonic DoomScore synced in stream with native AccessibilityService & mini-player
+  const computedDoomScore = calculateDoomScore(distractingMinutes);
+  useEffect(() => {
+    if (computedDoomScore > 0 && (liveNativeDoom === null || liveNativeDoom === 0)) {
+      syncInitialNativeDoomScore(computedDoomScore);
+      const updated = getLiveDoomScore();
+      if (updated) setLiveNativeDoom(updated.score);
+    }
+  }, [computedDoomScore, liveNativeDoom]);
   const doomScore =
-    liveNativeDoom !== null ? liveNativeDoom : calculateDoomScore(distractingMinutes);
+    liveNativeDoom !== null ? liveNativeDoom : computedDoomScore;
 
   // Weekly average screen time & weekly average DoomScore (ONLY Social Media & Games)
   const avgScreenTime = React.useMemo(() => {

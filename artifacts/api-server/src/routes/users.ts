@@ -227,4 +227,48 @@ router.get("/users/me", requireAuth, getMeHandler);
 router.patch("/me", requireAuth, updateMeHandler);
 router.patch("/users/me", requireAuth, updateMeHandler);
 
+// Point 6: Store user's live location & auto-detected country in database
+router.post("/users/location", requireAuth, async (req: any, res: any): Promise<void> => {
+  const userId = req.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  const lat = typeof req.body?.latitude === "number" ? req.body.latitude : null;
+  const lng = typeof req.body?.longitude === "number" ? req.body.longitude : null;
+  const city = typeof req.body?.city === "string" ? req.body.city.trim().slice(0, 120) : null;
+  const country = typeof req.body?.country === "string" ? req.body.country.trim().toUpperCase().slice(0, 10) : null;
+
+  try {
+    await ensureSchema();
+    await db.execute(
+      sql`UPDATE users SET
+        latitude = COALESCE(${lat}, latitude),
+        longitude = COALESCE(${lng}, longitude),
+        location_city = COALESCE(${city}, location_city),
+        country = COALESCE(${country}, country),
+        location_updated_at = now()
+      WHERE id = ${userId}`
+    );
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? "Failed to save location" });
+  }
+});
+
+// Point 7: Public app version metadata for in-app update bottom sheet
+router.get("/app-version", (_req: any, res: any): void => {
+  res.json({
+    latestVersion: process.env.LATEST_APP_VERSION || "1.0.4",
+    minVersion: process.env.MIN_APP_VERSION || "1.0.4",
+    storeUrl:
+      process.env.PLAY_STORE_URL ||
+      "https://play.google.com/store/apps/details?id=in.co.hadaf.app",
+    iosStoreUrl: process.env.APP_STORE_URL || "",
+    releaseNotes:
+      process.env.LATEST_RELEASE_NOTES ||
+      "Performance improvements, smoother mini-player, and Cool Down enhancements.",
+  });
+});
+
 export default router;

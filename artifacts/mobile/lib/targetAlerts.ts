@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Platform } from "react-native";
+import { Platform, Vibration } from "react-native";
 
 import {
   isNativeNetworkConnected,
@@ -7,6 +7,8 @@ import {
   KNOWN_APPS,
   showNativeNotification,
   startNativeSession,
+  triggerNativeCoolDown,
+  vibrateThreeTimesNative,
 } from "../modules/hadaf-native/src";
 import { queueNotificationOffline } from "./guiltNotifications";
 import { localDayKey } from "./usageStats";
@@ -58,9 +60,14 @@ async function fireAlertNotification(title: string, body: string): Promise<void>
     return;
   }
 
+  // Point 9: Buzz phone 3 times, but pop up ONLY ONE single notification (no duplicates!)
   try {
-    showNativeNotification(title, body, false, 0);
-  } catch {}
+    vibrateThreeTimesNative();
+  } catch {
+    try {
+      Vibration.vibrate([0, 350, 200, 350, 200, 350]);
+    } catch {}
+  }
 
   if (Notifications && typeof Notifications.scheduleNotificationAsync === "function") {
     try {
@@ -73,8 +80,14 @@ async function fireAlertNotification(title: string, body: string): Promise<void>
         },
         trigger: null,
       });
+      return;
     } catch {}
   }
+
+  // Fallback to native notification ONLY if expo-notifications wasn't available
+  try {
+    showNativeNotification(title, body, false, 0);
+  } catch {}
 }
 
 /**

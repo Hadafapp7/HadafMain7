@@ -72,6 +72,8 @@ class AppBlockerModule : Module() {
     const val KEY_DOOM_SCORE            = "liveDoomScoreFloat"
     const val KEY_DOOM_TARGET           = "liveDoomTarget"
     const val KEY_DOOM_LAST_TICK        = "liveDoomLastTickMs"
+    const val KEY_DOOM_DAY              = "liveDoomDayStr"
+    const val KEY_PENALTY_IS_COOLDOWN   = "penaltyIsCoolDown"
     const val KEY_PENDING_COMPLETED     = "pendingCompletedSession"
     private var activeAlarmRingtone: Ringtone? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -651,10 +653,11 @@ class AppBlockerModule : Module() {
         val durationMins = 30 + prevStrikes * 5
         val nextStrikes = prevStrikes + 1
         val endMs = System.currentTimeMillis() + durationMins * 60_000L
-        val pkgSet = HashSet(HadafAccessibilityService.ALL_SOCIAL_PACKAGES)
+        val pkgSet = HashSet(HadafAccessibilityService.ALL_SOCIAL_EXCEPT_WHATSAPP)
         p.edit()
           .putInt(KEY_FORFEIT_STRIKES, nextStrikes)
           .putBoolean(KEY_PENALTY_ACTIVE, true)
+          .putBoolean(KEY_PENALTY_IS_COOLDOWN, false)
           .putLong(KEY_PENALTY_END, endMs)
           .putStringSet(KEY_PENALTY_BLOCKED, pkgSet)
           .putInt(KEY_PENALTY_DURATION_MINS, durationMins)
@@ -716,6 +719,61 @@ class AppBlockerModule : Module() {
         val clamped = target.coerceIn(10, 90)
         prefs(ctx).edit().putInt(KEY_DOOM_TARGET, clamped).apply()
         HadafAccessibilityService.instance?.updateDoomTarget(clamped)
+      }
+      Unit
+    }
+
+    Function("syncInitialDoomScore") { score: Int ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val p = prefs(ctx)
+        val current = p.getFloat(KEY_DOOM_SCORE, 0f)
+        val clamped = score.coerceIn(0, 100).toFloat()
+        // Monotonic: only raise native score if JS detected higher initial social usage today
+        if (clamped > current) {
+          p.edit().putFloat(KEY_DOOM_SCORE, clamped).apply()
+          HadafAccessibilityService.instance?.syncDoomScoreFloor(clamped)
+        }
+      }
+      Unit
+    }
+
+    Function("triggerCoolDownNow") { reason: String ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        mapOf("durationMinutes" to 30, "endMs" to 0L, "strikes" to 1)
+      } else {
+        val p = prefs(ctx)
+        val prevStrikes = p.getInt(KEY_DOOM_STRIKES, 0)
+        // Point 11: 1st = 30 mins, 2nd = 1 hour (60m), 3rd+ = 3 hours (180m)
+        val durationMins = when {
+          prevStrikes == 0 -> 30
+          prevStrikes == 1 -> 60
+          else -> 180
+        }
+        val nextStrikes = prevStrikes + 1
+        val endMs = System.currentTimeMillis() + durationMins * 60_000L
+        val pkgSet = HashSet(HadafAccessibilityService.getCoolDownBlockedPackages(ctx))
+        p.edit()
+          .putInt(KEY_DOOM_STRIKES, nextStrikes)
+          .putBoolean(KEY_PENALTY_ACTIVE, true)
+          .putBoolean(KEY_PENALTY_IS_COOLDOWN, true)
+          .putLong(KEY_PENALTY_END, endMs)
+          .putStringSet(KEY_PENALTY_BLOCKED, pkgSet)
+          .putInt(KEY_PENALTY_DURATION_MINS, durationMins)
+          .putString(KEY_PENALTY_REASON, reason.ifEmpty { "Daily limit exceeded — Cool Down active" })
+          .putString(KEY_PENALTY_TITLE, "COOL DOWN")
+          .commit()
+        HadafAccessibilityService.instance?.onPenaltyStarted(pkgSet, endMs)
+        HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+        mapOf("durationMinutes" to durationMins, "endMs" to endMs, "strikes" to nextStrikes)
+      }
+    }
+
+    Function("vibrateThreeTimes") {
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        HadafAccessibilityService.vibrateTriple(ctx)
       }
       Unit
     }

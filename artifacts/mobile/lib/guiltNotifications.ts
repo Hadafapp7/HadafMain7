@@ -328,10 +328,13 @@ async function buildClientConsistencyGuilt(
  * so the user stays engaged and never forgets about Hadaf.
  */
 /**
- * Point 4: Dynamic, analytics-aware notification scheduler.
- * - Uses past app usage analytics (top culprit app, weekly avg vs target, peak usage window)
- * - Varies notification topics & order every day (never the same fixed morning -> streak -> peak sequence)
- * - Schedules a 3-day inactivity alert (72h from now, refreshed every time the user opens Hadaf)
+ * Point 4 & Point 12: Deeply dynamic, creative, multi-signal notification engine.
+ * Combines:
+ *   - Analytics & screen time (top culprit app, weekly avg vs target, peak doomscroll window)
+ *   - Goals data (pending, completed, forfeited goals, next goal title)
+ *   - Previous Focus Sessions (completed, forfeited, total minutes)
+ *   - Achievements, Level, XP & Streak
+ *   - 3-day inactivity guard (72h rolling)
  */
 async function buildDailyRetentionSchedule(firstName: string): Promise<GuiltItem[]> {
   const who = firstName ? `${firstName}, ` : "";
@@ -339,29 +342,71 @@ async function buildDailyRetentionSchedule(firstName: string): Promise<GuiltItem
   let weeklyAvgMins = 0;
   let targetMins = 180;
   let peakLabel = "";
+  let pendingGoals = 0;
+  let doneGoals = 0;
+  let forfeitedGoals = 0;
+  let nextGoalTitle = "";
+  let completedSessions = 0;
+  let forfeitedSessions = 0;
+  let totalFocusMins = 0;
+  let streak = 0;
+  let level = 1;
+  let xp = 0;
 
   try {
-    const [appsRaw, targetRaw, peakRaw] = await Promise.all([
+    const [appsRaw, targetRaw, peakRaw, goalsRaw, meRes, sessionsRes] = await Promise.allSettled([
       AsyncStorage.getItem("hadaf_most_used_apps_v4"),
       AsyncStorage.getItem("hadaf_daily_target_min"),
       AsyncStorage.getItem("@hadaf/daily_peak_usage_v1"),
+      AsyncStorage.getItem("@hadaf/local_goals_backup_v1"),
+      customFetch<any>("/api/users/me"),
+      customFetch<any[]>("/api/focus-sessions"),
     ]);
-    if (targetRaw) {
-      const t = parseInt(targetRaw, 10);
+
+    if (targetRaw.status === "fulfilled" && targetRaw.value) {
+      const t = parseInt(targetRaw.value, 10);
       if (!isNaN(t) && t > 0) targetMins = Math.min(300, t);
     }
-    if (peakRaw) {
-      const p = JSON.parse(peakRaw);
+    if (peakRaw.status === "fulfilled" && peakRaw.value) {
+      const p = JSON.parse(peakRaw.value);
       if (p?.label) peakLabel = String(p.label);
     }
-    if (appsRaw) {
-      const parsed = JSON.parse(appsRaw);
+    if (appsRaw.status === "fulfilled" && appsRaw.value) {
+      const parsed = JSON.parse(appsRaw.value);
       if (Array.isArray(parsed) && parsed.length > 0) {
         topAppName = parsed[0]?.appName || topAppName;
         weeklyAvgMins = parsed.reduce(
           (sum: number, a: any) => sum + (Number(a.weeklyAvgMinutes) || 0),
           0
         );
+      }
+    }
+    if (goalsRaw.status === "fulfilled" && goalsRaw.value) {
+      const gs = JSON.parse(goalsRaw.value);
+      if (Array.isArray(gs)) {
+        for (const g of gs) {
+          if (g?.status === "done") doneGoals++;
+          else if (g?.status === "forfeited") forfeitedGoals++;
+          else if (g?.status === "pending") {
+            pendingGoals++;
+            if (!nextGoalTitle && g?.title) nextGoalTitle = String(g.title);
+          }
+        }
+      }
+    }
+    if (meRes.status === "fulfilled" && meRes.value) {
+      streak = Number(meRes.value.currentStreak) || 0;
+      level = Number(meRes.value.level) || 1;
+      xp = Number(meRes.value.xp) || 0;
+      completedSessions = Number(meRes.value.completedSessionsCount) || 0;
+      totalFocusMins = Number(meRes.value.totalFocusMinutes) || 0;
+    }
+    if (sessionsRes.status === "fulfilled" && Array.isArray(sessionsRes.value)) {
+      const weekAgo = Date.now() - 7 * 86_400_000;
+      for (const s of sessionsRes.value) {
+        if (new Date(s.startedAt).getTime() >= weekAgo && s.status === "stopped") {
+          forfeitedSessions++;
+        }
       }
     }
   } catch {}
@@ -375,44 +420,61 @@ async function buildDailyRetentionSchedule(firstName: string): Promise<GuiltItem
   const dynamicPool: { key: string; title: string; body: string }[] = [
     {
       key: "top-app-callout",
-      title: `${topAppName} Is Watching You 👀`,
-      body: `${who}${topAppName} led your screen time this week. Don't let it steal today's focus — start a Hadaf session.`,
+      title: `${topAppName} Is Stealing Your Hours 👀`,
+      body: `${who}${topAppName} topped your screen time this week. Lock it out with a Focus Session before it eats today too.`,
     },
     weeklyAvgMins > targetMins
       ? {
           key: "over-target-history",
-          title: "Past Week Above Target ⚠️",
-          body: `${who}your weekly average (${fmtM(weeklyAvgMins)}/day) beat your ${fmtM(targetMins)} limit. Reverse the trend today.`,
+          title: "Screen Time Running Hot ⚠️",
+          body: `${who}your weekly average (${fmtM(weeklyAvgMins)}/day) is past your ${fmtM(targetMins)} limit. Beat your past self today.`,
         }
       : {
           key: "under-target-push",
-          title: "Keep Your Edge Sharp 🎯",
-          body: `${who}your daily screen time target is ${fmtM(targetMins)}. Lock in a focus block before distractions creep in.`,
+          title: "Protect Your Lead 🎯",
+          body: `${who}you're tracking near your ${fmtM(targetMins)} daily target. Stay sharp — one scroll session can flip the day.`,
         },
+    nextGoalTitle
+      ? {
+          key: "specific-goal-nudge",
+          title: `Goal Waiting: ${nextGoalTitle} 🏁`,
+          body: `${who}"${nextGoalTitle}" is still pending (${pendingGoals} goal${pendingGoals === 1 ? "" : "s"} left). Finish it and claim your XP!`,
+        }
+      : {
+          key: "goals-create-push",
+          title: "No Goal Locked In Yet 🧭",
+          body: `${who}you've finished ${doneGoals} goal${doneGoals === 1 ? "" : "s"} so far. Add today's #1 priority in Hadaf before distractions choose for you.`,
+        },
+    forfeitedSessions > 0 || forfeitedGoals > 0
+      ? {
+          key: "redemption-arc",
+          title: "Time for a Comeback 🔥",
+          body: `${who}you forfeited ${forfeitedSessions + forfeitedGoals} commitment${forfeitedSessions + forfeitedGoals === 1 ? "" : "s"} recently. Prove you finish what you start with one clean 25m sprint.`,
+        }
+      : {
+          key: "focus-momentum",
+          title: `${completedSessions > 0 ? `${fmtM(totalFocusMins)} Focused` : "Start Your First Focus"} ⚡`,
+          body: `${who}${completedSessions > 0 ? `you've banked ${completedSessions} focus sessions` : "your focus timer is waiting"}. Stack another win today.`,
+        },
+    {
+      key: "achievements-level",
+      title: `Level ${level} · ${streak > 0 ? `${streak}-Day Streak 🔥` : `${xp} XP`} 🏆`,
+      body: `${who}${streak > 0 ? `don't let your ${streak}-day streak die tonight` : `you're at ${xp} XP on Level ${level}`}. One focus session pushes you closer to your next achievement.`,
+    },
     peakLabel
       ? {
           key: "peak-window-guard",
-          title: `Danger Zone: ${peakLabel} ⚡`,
-          body: `${who}your analytics show ${peakLabel} is when you doomscroll most. Block apps before it starts.`,
+          title: `Danger Window: ${peakLabel} 🛡️`,
+          body: `${who}analytics show ${peakLabel} is your heaviest doomscroll window. Pre-lock ${topAppName} before it hits.`,
         }
       : {
-          key: "doomscore-check",
-          title: "Check Your DoomScore 📊",
-          body: `${who}continuous social media scrolling spikes your DoomScore fast. Take a breather and protect your focus.`,
+          key: "night-guard",
+          title: "Protect Tomorrow's Focus 🌙",
+          body: `${who}late scrolling on ${topAppName} wrecks tomorrow's energy. Put the phone down and win tomorrow morning.`,
         },
-    {
-      key: "goals-push",
-      title: "Unfinished Business 🏁",
-      body: `${who}your daily goals won't complete themselves. Knock one out now and lock distracting apps.`,
-    },
-    {
-      key: "night-guard",
-      title: "Protect Tomorrow's Energy 🛑",
-      body: `${who}late scrolling on ${topAppName} drains tomorrow's discipline. Put the phone down early tonight.`,
-    },
   ];
 
-  // Candidate clock windows; rotate & pick a fresh non-repetitive order for each day
+  // Candidate clock windows; rotate & shuffle uniquely per day using date + XP/streak entropy
   const clockWindows = [
     { hour: 10, minute: 15 },
     { hour: 14, minute: 30 },
@@ -426,11 +488,15 @@ async function buildDailyRetentionSchedule(firstName: string): Promise<GuiltItem
 
   for (let dayOffset = 0; dayOffset < 3; dayOffset++) {
     const dayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset);
-    const seed = dayDate.getFullYear() * 1000 + dayDate.getMonth() * 31 + dayDate.getDate();
-    // Deterministic daily rotation/shuffle so order changes dynamically every single day
+    const seed =
+      dayDate.getFullYear() * 1000 +
+      dayDate.getMonth() * 31 +
+      dayDate.getDate() * 13 +
+      xp +
+      completedSessions * 7;
     const rotated = [...dynamicPool].sort((a, b) => {
-      const ha = (a.key.charCodeAt(0) * 37 + seed) % 97;
-      const hb = (b.key.charCodeAt(0) * 37 + seed) % 97;
+      const ha = (a.key.charCodeAt(0) * 37 + a.key.length * 19 + seed) % 101;
+      const hb = (b.key.charCodeAt(0) * 37 + b.key.length * 19 + seed) % 101;
       return ha - hb;
     });
 
@@ -438,7 +504,7 @@ async function buildDailyRetentionSchedule(firstName: string): Promise<GuiltItem
     for (let i = 0; i < chosen.length; i++) {
       const win = clockWindows[i];
       const msg = chosen[i];
-      const minuteJitter = ((seed + i * 17) % 25) - 10; // ±10m organic timing
+      const minuteJitter = ((seed + i * 17) % 25) - 10;
       const fireDate = new Date(
         dayDate.getFullYear(),
         dayDate.getMonth(),

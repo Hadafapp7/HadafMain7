@@ -101,12 +101,18 @@ export default function PenaltyScreen() {
     <View style={[styles.root, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 32 }]}>
       {/* Top Badge */}
       <View style={styles.badge}>
-        <MaterialIcons name="lock" size={14} color="#000000" />
-        <Text style={styles.badgeText}>LOCKDOWN ACTIVE</Text>
+        <MaterialIcons
+          name={status.title === "COOL DOWN" ? "ac-unit" : "lock"}
+          size={14}
+          color="#000000"
+        />
+        <Text style={styles.badgeText}>
+          {status.title === "COOL DOWN" ? "COOL DOWN ACTIVE" : "LOCKDOWN ACTIVE"}
+        </Text>
       </View>
 
-      {/* Title */}
-      <Text style={styles.title}>PENALTY</Text>
+      {/* Title ("COOL DOWN" for DoomScore/Screen Time exceed, "PENALTY" for Focus/Goal forfeit) */}
+      <Text style={styles.title}>{status.title || "PENALTY"}</Text>
       <Text style={styles.subtitle}>
         {status.reason || "Distracting apps are locked until this timer finishes."}
       </Text>

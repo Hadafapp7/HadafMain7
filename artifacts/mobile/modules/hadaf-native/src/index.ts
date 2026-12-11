@@ -537,6 +537,44 @@ export function setNativeDoomScoreTarget(target: number): void {
   } catch {}
 }
 
+export function syncInitialNativeDoomScore(score: number): void {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.syncInitialDoomScore !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.syncInitialDoomScore(Math.max(0, Math.min(100, Math.round(score))));
+  } catch {}
+}
+
+export function triggerNativeCoolDown(reason: string): {
+  durationMinutes: number;
+  endMs: number;
+  strikes: number;
+} {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.triggerCoolDownNow !== "function") {
+    return { durationMinutes: 30, endMs: Date.now() + 30 * 60_000, strikes: 1 };
+  }
+  try {
+    const res = AppBlockerNative.triggerCoolDownNow(reason);
+    return {
+      durationMinutes: Number(res?.durationMinutes) || 30,
+      endMs: Number(res?.endMs) || Date.now() + 30 * 60_000,
+      strikes: Number(res?.strikes) || 1,
+    };
+  } catch {
+    return { durationMinutes: 30, endMs: Date.now() + 30 * 60_000, strikes: 1 };
+  }
+}
+
+export function vibrateThreeTimesNative(): void {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.vibrateThreeTimes !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.vibrateThreeTimes();
+  } catch {}
+}
+
 export function consumePendingCompletedSession(): boolean {
   if (!isNative || !AppBlockerNative || typeof AppBlockerNative.consumePendingCompletedSession !== "function") {
     return false;

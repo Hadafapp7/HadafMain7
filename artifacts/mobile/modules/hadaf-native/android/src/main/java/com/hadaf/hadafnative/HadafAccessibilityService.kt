@@ -67,28 +67,79 @@ class HadafAccessibilityService : AccessibilityService() {
       "in.mohalla.video" // Moj
     )
 
-    // Social media packages blocked during Forfeit Penalty (30m + 5m per repeat)
-    val ALL_SOCIAL_PACKAGES = DOOMSCROLL_SOCIAL_PACKAGES + setOf(
-      "com.whatsapp",
-      "com.whatsapp.w4b",
+    // Social media packages EXCEPT WhatsApp (Point 3)
+    val ALL_SOCIAL_EXCEPT_WHATSAPP = DOOMSCROLL_SOCIAL_PACKAGES + setOf(
       "org.telegram.messenger",
       "com.linkedin.android"
     )
 
-    // Browser packages additionally blocked during DoomScore Penalty (1h / 3h)
-    val ALL_BROWSER_PACKAGES = setOf(
-      "com.android.chrome",
-      "com.brave.browser",
-      "org.mozilla.firefox",
-      "com.sec.android.app.sbrowser",
-      "com.opera.browser",
-      "com.opera.mini.native",
-      "com.microsoft.emmx",
-      "com.duckduckgo.mobile.android",
-      "com.UCMobile.intl",
-      "com.kiwibrowser.browser",
-      "com.vivaldi.browser"
+    // Popular game packages + dynamically detected OS CATEGORY_GAME apps
+    val POPULAR_GAME_PACKAGES = setOf(
+      "com.pubg.imobile",
+      "com.tencent.ig",
+      "com.dts.freefireth",
+      "com.dts.freefiremax",
+      "com.activision.callofduty.shooter",
+      "com.roblox.client",
+      "com.mojang.minecraftpe",
+      "com.supercell.clashofclans",
+      "com.supercell.clashroyale",
+      "com.supercell.brawlstars",
+      "com.ludo.king",
+      "com.king.candycrushsaga",
+      "com.kiloo.subwaysurf",
+      "com.miHoYo.GenshinImpact",
+      "com.miniclip.eightballpool",
+      "com.mobile.legends",
+      "jp.konami.pesam",
+      "com.ea.gp.fifamobile"
     )
+
+    val WHATSAPP_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
+
+    /** Returns all Social Media + installed Game packages, strictly EXCLUDING WhatsApp (Point 3). */
+    fun getCoolDownBlockedPackages(ctx: Context): Set<String> {
+      val result = HashSet<String>(ALL_SOCIAL_EXCEPT_WHATSAPP)
+      result.addAll(POPULAR_GAME_PACKAGES)
+      try {
+        val pm = ctx.packageManager
+        val installed = pm.getInstalledApplications(0)
+        for (app in installed) {
+          val pkg = app.packageName ?: continue
+          if (pkg == ctx.packageName || WHATSAPP_PACKAGES.contains(pkg)) continue
+          val lower = pkg.lowercase()
+          val isGame = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && app.category == android.content.pm.ApplicationInfo.CATEGORY_GAME) ||
+            lower.contains(".game") || lower.contains("games") || lower.contains("pubg") ||
+            lower.contains("bgmi") || lower.contains("freefire") || lower.contains("clash")
+          val isSocial = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && app.category == android.content.pm.ApplicationInfo.CATEGORY_SOCIAL)
+          if (isGame || isSocial) {
+            result.add(pkg)
+          }
+        }
+      } catch (_: Exception) {}
+      result.removeAll(WHATSAPP_PACKAGES)
+      result.remove(ctx.packageName)
+      return result
+    }
+
+    fun vibrateTriple(ctx: Context) {
+      try {
+        val pattern = longArrayOf(0, 350, 200, 350, 200, 350)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          val vm = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+          vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+        } else {
+          @Suppress("DEPRECATION")
+          val v = ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+          } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(pattern, -1)
+          }
+        }
+      } catch (_: Exception) {}
+    }
 
     fun isEnabled(ctx: Context): Boolean {
       val expectedComponent = ComponentName(ctx, HadafAccessibilityService::class.java)
@@ -199,7 +250,18 @@ class HadafAccessibilityService : AccessibilityService() {
 
     val now = System.currentTimeMillis()
 
-    // 1) Active Penalty Timer (highest priority -> deep link straight to /penalty)
+    // 0) Point 10: Uninstall / Force-Stop protection while ANY timer is active
+    //    (Cool Down, Penalty, Focus Session, or Scheduled Goal Window)
+    val anyTimerRunning = (penaltyEndMs > now) || (sessionEndMs > now) || hasAnyActiveScheduledWindow(now)
+    if (anyTimerRunning && isUninstallOrAppInfoAttempt(pkg, event)) {
+      miniPlayer.hide(immediate = true)
+      try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Exception) {}
+      val target = if (penaltyEndMs > now) "mobile://penalty" else "mobile://(tabs)/focus"
+      redirectToHadaf(target, now)
+      return
+    }
+
+    // 1) Active Penalty / Cool Down Timer (highest priority -> deep link straight to /penalty)
     if (penaltyEndMs > 0L) {
       if (now >= penaltyEndMs) {
         onPenaltyExpired()
@@ -228,13 +290,14 @@ class HadafAccessibilityService : AccessibilityService() {
       return
     }
 
-    // 4) Show/hide dynamic DoomScore Mini-Player ONLY on real window state changes (never on noisy content events!)
+    // 4) Point 8: Ultra-responsive Mini-Player show/hide on real window switches
     if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
       if (isDoomscrollApp(pkg)) {
         val warnLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
         miniPlayer.showOrUpdate(doomScoreFloat.roundToInt(), doomTarget, warnLeft)
       } else {
-        miniPlayer.hide(immediate = false)
+        // Immediate hide on Home launcher or non-doomscroll app -> zero delay!
+        miniPlayer.hide(immediate = isLauncherPkg(pkg))
       }
     }
   }
@@ -300,9 +363,9 @@ class HadafAccessibilityService : AccessibilityService() {
       }
     }
 
-    // 4. Continuous DoomScore Engine (Point 6):
-    //    - Increases ONLY while screen is ON and user is continuously using a social media app (+1 pt/min)
-    //    - Decreases when user is NOT using a social media app (-0.5 pt/min)
+    // 4. Point 1: Monotonic DoomScore Engine (ONLY increases on social media — NEVER decreases on its own!)
+    //    Resets only after completing a Cool Down timer (30 -> 50 -> 70) or at midnight.
+    resetIfNewDay()
     val inSocialApp = screenOn && isDoomscrollApp(currentForegroundPkg) && penaltyEndMs <= now
 
     if (inSocialApp) {
@@ -313,7 +376,7 @@ class HadafAccessibilityService : AccessibilityService() {
         if (!warningActive) {
           startOneMinuteQuitWarning(now)
         } else if (now >= warningDeadlineMs) {
-          // User failed to quit social media within 1 minute -> Activate escalating Penalty!
+          // User failed to quit social media within 1 minute -> Activate escalating Cool Down!
           triggerDoomScorePenalty(now)
           return
         }
@@ -325,20 +388,15 @@ class HadafAccessibilityService : AccessibilityService() {
       val warnSecsLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
       miniPlayer.showOrUpdate(scoreInt, doomTarget, warnSecsLeft)
     } else {
-      // User is off social media (or screen is off) -> hide mini-player, cancel warning, decay DoomScore
-      miniPlayer.hide()
+      // User is off social media (or screen is off) -> hide mini-player & cancel warning (NO decay!)
+      miniPlayer.hide(immediate = !screenOn)
       if (warningActive) {
         warningActive = false
         warningDeadlineMs = 0L
       }
-      if (doomScoreFloat > 0f) {
-        // Asymmetric decay: decreases slower than increasing (-0.4 pt/min vs +1.0 pt/min)
-        // so short breaks don't wipe DoomScore, while real 30-60m breaks steadily recover it.
-        doomScoreFloat = max(0f, doomScoreFloat - (0.4f / 60f))
-      }
     }
 
-    if (now - lastDoomPersistMs >= 5000L) {
+    if (now - lastDoomPersistMs >= 3000L) {
       persistDoomScore()
       lastDoomPersistMs = now
     }
@@ -349,41 +407,55 @@ class HadafAccessibilityService : AccessibilityService() {
     warningDeadlineMs = now + 60_000L
 
     val strikes = prefs.getInt(AppBlockerModule.KEY_DOOM_STRIKES, 0)
-    // 1st & 2nd offense: 1 hour; 3rd+ offense: 3 hours
-    warningPenaltyHours = if (strikes >= 2) 3 else 1
+    // Point 11: 1st = 30 mins, 2nd = 1 hour, 3rd+ = 3 hours
+    val durationLabel = when {
+      strikes == 0 -> "30 minutes"
+      strikes == 1 -> "1 hour"
+      else -> "3 hours"
+    }
 
-    // Vibrate phone 3 times!
+    // Point 9: Vibrate 3 times, SINGLE warning notification popup
     vibrateThreeTimes()
 
-    val hrsText = if (warningPenaltyHours == 1) "1 hour" else "$warningPenaltyHours hours"
     postAlertNotification(
       notifId = 996,
-      title = "⚠️ Quit Now — 1 Min Left!",
-      body = "DoomScore target exceeded! Close this app within 60 seconds or Social Media & Browsers will be locked for $hrsText."
+      title = "⚠️ Cool Down Warning — 1 Min Left!",
+      body = "DoomScore target exceeded! Close this app within 60 seconds or Social Media & Games (except WhatsApp) will be locked for $durationLabel."
     )
   }
 
   private fun triggerDoomScorePenalty(now: Long) {
     warningActive = false
     warningDeadlineMs = 0L
-    miniPlayer.hide()
+    miniPlayer.hide(immediate = true)
 
     val strikes = prefs.getInt(AppBlockerModule.KEY_DOOM_STRIKES, 0)
-    val durationMins = if (strikes >= 2) 180 else 60
+    // Point 11: 1st = 30 mins, 2nd = 1 hour (60m), 3rd+ = 3 hours (180m)
+    val durationMins = when {
+      strikes == 0 -> 30
+      strikes == 1 -> 60
+      else -> 180
+    }
     val nextStrikes = strikes + 1
     val endMs = now + durationMins * 60_000L
-    val penaltyPkgs = ALL_SOCIAL_PACKAGES + ALL_BROWSER_PACKAGES
+    // Point 3: Social media & games EXCEPT WhatsApp
+    val penaltyPkgs = getCoolDownBlockedPackages(this)
 
-    val hrsText = if (durationMins >= 180) "3 hours" else "1 hour"
-    val reason = "DoomScore exceeded ($hrsText lock · Strike #$nextStrikes)"
+    val durText = when (durationMins) {
+      30 -> "30 minutes"
+      60 -> "1 hour"
+      else -> "3 hours"
+    }
+    val reason = "DoomScore exceeded ($durText Cool Down · #$nextStrikes today)"
 
     prefs.edit()
       .putBoolean(AppBlockerModule.KEY_PENALTY_ACTIVE, true)
+      .putBoolean(AppBlockerModule.KEY_PENALTY_IS_COOLDOWN, true)
       .putLong(AppBlockerModule.KEY_PENALTY_END, endMs)
       .putStringSet(AppBlockerModule.KEY_PENALTY_BLOCKED, HashSet(penaltyPkgs))
       .putInt(AppBlockerModule.KEY_PENALTY_DURATION_MINS, durationMins)
       .putString(AppBlockerModule.KEY_PENALTY_REASON, reason)
-      .putString(AppBlockerModule.KEY_PENALTY_TITLE, "PENALTY")
+      .putString(AppBlockerModule.KEY_PENALTY_TITLE, "COOL DOWN")
       .putInt(AppBlockerModule.KEY_DOOM_STRIKES, nextStrikes)
       .commit()
 
@@ -394,19 +466,38 @@ class HadafAccessibilityService : AccessibilityService() {
 
     postAlertNotification(
       notifId = 997,
-      title = "PENALTY ACTIVE ($hrsText)",
-      body = "Social Media & Browsers are locked for $hrsText. Serve your penalty timer in Hadaf."
+      title = "COOL DOWN ACTIVE ($durText)",
+      body = "Social Media & Games (except WhatsApp) are locked for $durText. Serve your Cool Down timer in Hadaf."
     )
     redirectToHadaf("mobile://penalty", now)
   }
 
   private fun onPenaltyExpired() {
+    val wasCoolDown = prefs.getBoolean(AppBlockerModule.KEY_PENALTY_IS_COOLDOWN, false)
+    val strikes = prefs.getInt(AppBlockerModule.KEY_DOOM_STRIKES, 0)
+
     penaltyBlockedPackages = emptySet()
     penaltyEndMs = 0L
+
+    // Point 1: Reset DoomScore upon completing Cool Down:
+    // 1st Cool Down -> 30, 2nd Cool Down -> 50, 3rd+ Cool Down -> 70
+    if (wasCoolDown) {
+      doomScoreFloat = when {
+        strikes <= 1 -> 30f
+        strikes == 2 -> 50f
+        else -> 70f
+      }
+      warningActive = false
+      warningDeadlineMs = 0L
+    }
+
     prefs.edit()
       .putBoolean(AppBlockerModule.KEY_PENALTY_ACTIVE, false)
+      .putBoolean(AppBlockerModule.KEY_PENALTY_IS_COOLDOWN, false)
       .remove(AppBlockerModule.KEY_PENALTY_BLOCKED)
       .putLong(AppBlockerModule.KEY_PENALTY_END, 0L)
+      .putFloat(AppBlockerModule.KEY_DOOM_SCORE, doomScoreFloat)
+      .putLong(AppBlockerModule.KEY_DOOM_LAST_TICK, System.currentTimeMillis())
       .commit()
 
     try {
@@ -415,11 +506,13 @@ class HadafAccessibilityService : AccessibilityService() {
       mgr.cancel(999)
     } catch (_: Exception) {}
 
-    postAlertNotification(
-      notifId = 995,
-      title = "Penalty Complete",
-      body = "Your penalty timer has ended. Apps are unlocked — stay disciplined!"
-    )
+    val title = if (wasCoolDown) "Cool Down Complete" else "Penalty Complete"
+    val body = if (wasCoolDown) {
+      "Cool Down finished! Your DoomScore has been reset to ${doomScoreFloat.roundToInt()}."
+    } else {
+      "Your penalty timer has ended. Apps are unlocked — stay disciplined!"
+    }
+    postAlertNotification(notifId = 995, title = title, body = body)
   }
 
   private fun onSessionExpiredInBackground() {
@@ -505,7 +598,8 @@ class HadafAccessibilityService : AccessibilityService() {
         String.format("%02d:%02d", mins, secs)
       }
       val endClockStr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(endMs))
-      val titleStr = if (isPenalty) "PENALTY · $clockStr" else clockStr
+      val activePenTitle = prefs.getString(AppBlockerModule.KEY_PENALTY_TITLE, "PENALTY") ?: "PENALTY"
+      val titleStr = if (isPenalty) "$activePenTitle · $clockStr" else clockStr
       val bodyStr = if (isPenalty) "Apps locked until $endClockStr" else "Focus active · Ends at $endClockStr"
 
       val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
@@ -568,6 +662,86 @@ class HadafAccessibilityService : AccessibilityService() {
     doomTarget = target.coerceIn(10, 90)
   }
 
+  fun syncDoomScoreFloor(floorScore: Float) {
+    if (floorScore > doomScoreFloat) {
+      doomScoreFloat = floorScore.coerceIn(0f, 100f)
+    }
+  }
+
+  private fun todayStr(): String {
+    return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+  }
+
+  private fun resetIfNewDay() {
+    val today = todayStr()
+    val savedDay = prefs.getString(AppBlockerModule.KEY_DOOM_DAY, null)
+    if (savedDay != today) {
+      doomScoreFloat = 0f
+      warningActive = false
+      warningDeadlineMs = 0L
+      prefs.edit()
+        .putString(AppBlockerModule.KEY_DOOM_DAY, today)
+        .putInt(AppBlockerModule.KEY_DOOM_STRIKES, 0)
+        .putFloat(AppBlockerModule.KEY_DOOM_SCORE, 0f)
+        .apply()
+    }
+  }
+
+  private fun isLauncherPkg(pkg: String): Boolean {
+    val lower = pkg.lowercase()
+    return lower.contains("launcher") || lower.contains("miui.home") || lower.contains("trebuchet")
+  }
+
+  private fun isUninstallOrAppInfoAttempt(pkg: String, event: AccessibilityEvent): Boolean {
+    val lowerPkg = pkg.lowercase()
+    val isInstaller = lowerPkg.contains("packageinstaller")
+    val isSettings = lowerPkg == "com.android.settings"
+    if (!isInstaller && !isSettings) return false
+
+    // Check event text + active window nodes for "Hadaf" + uninstall/force stop/app info
+    val combinedText = StringBuilder()
+    event.text?.forEach { combinedText.append(" ").append(it) }
+    try {
+      val root = rootInActiveWindow
+      if (root != null) {
+        val hadafNodes = root.findAccessibilityNodeInfosByText("Hadaf")
+        if (!hadafNodes.isNullOrEmpty()) {
+          combinedText.append(" hadaf")
+        }
+        val uninstallNodes = root.findAccessibilityNodeInfosByText("Uninstall")
+        if (!uninstallNodes.isNullOrEmpty()) {
+          combinedText.append(" uninstall")
+        }
+        val forceStopNodes = root.findAccessibilityNodeInfosByText("Force stop")
+        if (!forceStopNodes.isNullOrEmpty()) {
+          combinedText.append(" force stop")
+        }
+      }
+    } catch (_: Exception) {}
+
+    val lowerText = combinedText.toString().lowercase()
+    if (isInstaller && lowerText.contains("hadaf")) return true
+    if (isSettings && lowerText.contains("hadaf") && (lowerText.contains("uninstall") || lowerText.contains("force stop"))) {
+      return true
+    }
+    return false
+  }
+
+  private fun hasAnyActiveScheduledWindow(now: Long): Boolean {
+    try {
+      val raw = prefs.getString(AppBlockerModule.KEY_SCHEDULED, null)
+      if (raw.isNullOrEmpty()) return false
+      val windows = JSONArray(raw)
+      for (i in 0 until windows.length()) {
+        val window = windows.optJSONObject(i) ?: continue
+        val start = window.optLong("start", 0L)
+        val end = window.optLong("end", 0L)
+        if (now in start until end) return true
+      }
+    } catch (_: Exception) {}
+    return false
+  }
+
   fun syncStateFromPrefs() {
     val now = System.currentTimeMillis()
     doomTarget = prefs.getInt(AppBlockerModule.KEY_DOOM_TARGET, 60).coerceIn(10, 90)
@@ -600,16 +774,11 @@ class HadafAccessibilityService : AccessibilityService() {
   }
 
   private fun restoreDoomScoreWithOfflineDecay() {
+    resetIfNewDay()
+    // Point 1: Monotonic DoomScore — never decreases on its own!
     val saved = prefs.getFloat(AppBlockerModule.KEY_DOOM_SCORE, 0f)
-    val lastTick = prefs.getLong(AppBlockerModule.KEY_DOOM_LAST_TICK, 0L)
-    val now = System.currentTimeMillis()
-    if (lastTick > 0L && now > lastTick) {
-      val elapsedMins = ((now - lastTick) / 60_000f).coerceAtMost(240f)
-      doomScoreFloat = max(0f, saved - elapsedMins * 0.4f)
-    } else {
-      doomScoreFloat = saved.coerceIn(0f, 100f)
-    }
-    lastDoomPersistMs = now
+    doomScoreFloat = saved.coerceIn(0f, 100f)
+    lastDoomPersistMs = System.currentTimeMillis()
   }
 
   private fun persistDoomScore() {
@@ -648,22 +817,7 @@ class HadafAccessibilityService : AccessibilityService() {
   }
 
   private fun vibrateThreeTimes() {
-    try {
-      val pattern = longArrayOf(0, 350, 200, 350, 200, 350)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-        vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
-      } else {
-        @Suppress("DEPRECATION")
-        val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          v.vibrate(VibrationEffect.createWaveform(pattern, -1))
-        } else {
-          @Suppress("DEPRECATION")
-          v.vibrate(pattern, -1)
-        }
-      }
-    } catch (_: Exception) {}
+    vibrateTriple(this)
   }
 
   private fun playAlarmChime() {

@@ -76,12 +76,18 @@ class HadafDoomMiniPlayer(
       val nextWarn = max(0, warningSecsLeft)
 
       val changed = nextScore != currentScore || nextTarget != currentTarget || nextWarn != warningSecondsLeft
+      val droppedSharply = nextScore < currentScore - 5
       currentScore = nextScore
       currentTarget = nextTarget
       warningSecondsLeft = nextWarn
 
       val desiredColor = computeAccentColor(currentScore, currentTarget, warningSecondsLeft > 0)
-      if (desiredColor != targetAccentColor) {
+      if (droppedSharply || !isShowing) {
+        // Snap color immediately after Cool Down reset or fresh open so it never flashes stale red "LIMIT"
+        colorAnimator?.cancel()
+        targetAccentColor = desiredColor
+        currentAccentColor = desiredColor
+      } else if (desiredColor != targetAccentColor) {
         targetAccentColor = desiredColor
         animateAccentColor(desiredColor)
       }
@@ -95,16 +101,15 @@ class HadafDoomMiniPlayer(
         isShowing = true
         v.visibility = View.VISIBLE
         v.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
-      } else if (changed) {
+      } else if (changed || droppedSharply) {
         v.updateState(currentScore, currentTarget, warningSecondsLeft, currentAccentColor)
       }
     }
   }
 
   /**
-   * Hides the pill cleanly. Uses a short debounce (default 450ms) when switching apps so
-   * transient system windows (notification shade, keyboard, dialogs) never cause flicker.
-   * Pass immediate = true when opening Hadaf itself or starting a Penalty/Focus redirect.
+   * Hides the pill crisply. Uses a fast 80ms debounce for app switches (or instant when immediate=true)
+   * so switching tabs or going to Home screen responds immediately without glitches.
    */
   fun hide(immediate: Boolean = false) {
     mainHandler.post {
@@ -125,7 +130,7 @@ class HadafDoomMiniPlayer(
         pillView?.visibility = View.GONE
       }
       pendingHideRunnable = r
-      mainHandler.postDelayed(r, 450L)
+      mainHandler.postDelayed(r, 80L)
     }
   }
 

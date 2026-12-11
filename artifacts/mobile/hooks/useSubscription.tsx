@@ -63,7 +63,8 @@ function detectDeviceIsIndia(): boolean {
 }
 
 const DEVICE_IS_INDIA = detectDeviceIsIndia();
-const DEFAULT_REGIONAL_PRICE = DEVICE_IS_INDIA ? "₹299" : "$10";
+const DEFAULT_REGIONAL_PRICE = DEVICE_IS_INDIA ? "₹299" : "$9.99";
+const DEFAULT_YEARLY_PRICE = DEVICE_IS_INDIA ? "₹599" : "$17.99";
 
 /** A purchasable Pro plan, read from the store (via RevenueCat). */
 export interface PlanOption {
@@ -88,8 +89,10 @@ interface SubscriptionState {
   analyticsLocked: boolean;
   maxFocusMinutes: number | null;
   maxFocusSessionsPerDay: number | null;
-  /** Monthly price label (₹299 in India, $10 internationally). */
+  /** Monthly price label (₹299 in India, $9.99 internationally). */
   priceLabel: string;
+  /** Yearly price label (₹599 in India, $17.99 internationally). */
+  yearlyPriceLabel: string;
   /** Plans available to buy right now. `null` = not offered / not loaded. */
   plans: { monthly: PlanOption | null; annual: PlanOption | null };
   purchasesReady: boolean;
@@ -115,6 +118,7 @@ const DEFAULT_STATE: SubscriptionState = {
   maxFocusMinutes: null,
   maxFocusSessionsPerDay: null,
   priceLabel: DEFAULT_REGIONAL_PRICE,
+  yearlyPriceLabel: DEFAULT_YEARLY_PRICE,
   plans: { monthly: null, annual: null },
   purchasesReady: false,
   purchasesIssue: null,
@@ -346,15 +350,20 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       : server?.pricing
         ? server.pricing.isIndia
         : DEVICE_IS_INDIA;
-    const regionalPriceLabel = isIndia ? "₹299" : "$10";
-    // For Indian users, always show ₹299 (never an unconverted $10 -> ₹950 Play Store price).
-    // For international users, show $10 (or Play Store USD price if it's <= $10.99).
+    const regionalPriceLabel = isIndia ? "₹299" : "$9.99";
+    const regionalYearlyPriceLabel = isIndia ? "₹599" : "$17.99";
     const storeMonthlyPrice =
       !isIndia && monthly?.currency === "USD" && monthly?.priceString
         ? monthly.priceString
         : isIndia && monthly?.currency === "INR" && monthly?.amount !== null && monthly.amount <= 320
           ? monthly.priceString
           : regionalPriceLabel;
+    const storeYearlyPrice =
+      !isIndia && annual?.currency === "USD" && annual?.priceString
+        ? annual.priceString
+        : isIndia && annual?.currency === "INR" && annual?.amount !== null && annual.amount <= 650
+          ? annual.priceString
+          : regionalYearlyPriceLabel;
     return {
       plan,
       isPro,
@@ -369,6 +378,7 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       maxFocusMinutes: null,
       maxFocusSessionsPerDay: null,
       priceLabel: storeMonthlyPrice,
+      yearlyPriceLabel: storeYearlyPrice,
       plans: { monthly, annual },
       purchasesReady: Boolean(pkgs.monthly || pkgs.annual),
       purchasesIssue,

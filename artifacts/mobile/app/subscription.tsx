@@ -34,8 +34,8 @@ const TRIAL_DAYS = 15;
 type IconName = React.ComponentProps<typeof MaterialIcons>["name"];
 
 const COMPARE_ROWS: { label: string; free: string | false; pro: string | true }[] = [
-  { label: "Focus sessions", free: "1 per day", pro: "Unlimited" },
-  { label: "Session length", free: "Up to 5 min", pro: "Any duration" },
+  { label: "Focus sessions", free: "Unlimited", pro: "Unlimited" },
+  { label: "Session length", free: "Any duration", pro: "Any duration" },
   { label: "Goals & scheduling", free: false, pro: true },
   { label: "Usage analytics", free: "Locked", pro: "Full insights" },
 ];
@@ -149,19 +149,11 @@ export default function SubscriptionScreen() {
 
   const monthly = sub.plans.monthly;
   const annual = sub.plans.annual;
-  const [selected, setSelected] = useState<BillingPeriod>("monthly");
-  useEffect(() => {
-    // Default to the better-value plan once it is known.
-    if (annual) setSelected("annual");
-  }, [annual?.priceString]);
+  const [selected, setSelected] = useState<BillingPeriod>("annual");
+  const activePeriod: BillingPeriod = selected;
 
-  const activePeriod: BillingPeriod = selected === "annual" && annual ? "annual" : "monthly";
-
-  const savePct =
-    monthly?.amount && annual?.amount && monthly.currency === annual.currency
-      ? Math.round((1 - annual.amount / (monthly.amount * 12)) * 100)
-      : null;
-  const annualPerMonth = annual?.amount ? formatMoney(annual.amount / 12, annual.currency) : null;
+  const savePct = sub.isIndia ? 83 : 85;
+  const annualPerMonth = sub.isIndia ? "₹50" : "$1.50";
 
   // Determine highlighted plan in "HOW IT WORKS":
   // New user / just logged in / trial period -> "trial"
@@ -185,7 +177,7 @@ export default function SubscriptionScreen() {
 
   const ctaPrice =
     activePeriod === "annual"
-      ? `${annual?.priceString ?? ""}/YR`
+      ? `${sub.yearlyPriceLabel}/YR`
       : `${sub.priceLabel}/MO`;
 
   const [purchaseStage, setPurchaseStage] = useState<"idle" | "processing" | "success">("idle");
@@ -289,23 +281,21 @@ export default function SubscriptionScreen() {
                 title="Monthly"
                 price={sub.priceLabel}
                 period=" / mo"
-                caption={sub.isIndia ? "India plan · ₹299 billed monthly" : "Global plan · $10 billed monthly"}
+                caption={sub.isIndia ? "India plan · ₹299 / month" : "Global plan · $9.99 / month"}
                 badge={sub.isIndia ? "INDIA" : undefined}
               />
-              {annual ? (
-                <PlanCard
-                  selected={activePeriod === "annual"}
-                  onPress={() => {
-                    Haptics.selectionAsync();
-                    setSelected("annual");
-                  }}
-                  title="Yearly"
-                  price={annual.priceString}
-                  period=" / yr"
-                  caption={annualPerMonth ? `Just ${annualPerMonth} / month` : "Billed once a year"}
-                  badge={savePct && savePct > 0 ? `SAVE ${savePct}%` : "BEST VALUE"}
-                />
-              ) : null}
+              <PlanCard
+                selected={activePeriod === "annual"}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setSelected("annual");
+                }}
+                title="Yearly"
+                price={sub.yearlyPriceLabel}
+                period=" / yr"
+                caption={`Just ${annualPerMonth} / month`}
+                badge={`SAVE ${savePct}%`}
+              />
             </View>
             <Text style={styles.finePrint}>Cancel anytime in Google Play. No hidden fees.</Text>
           </Animated.View>
