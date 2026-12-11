@@ -624,7 +624,7 @@ class AppBlockerModule : Module() {
         val safeMins = durationMinutes.coerceAtLeast(1)
         val endMs = System.currentTimeMillis() + safeMins * 60_000L
         val pkgSet = if (packageNames.isEmpty()) {
-          HashSet(HadafAccessibilityService.ALL_SOCIAL_PACKAGES)
+          HashSet(HadafAccessibilityService.ALL_SOCIAL_EXCEPT_WHATSAPP)
         } else {
           HashSet(packageNames)
         }
