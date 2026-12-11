@@ -1,4 +1,6 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@clerk/expo";
+import { router } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { customFetch } from "@workspace/api-client-react";
@@ -93,7 +95,9 @@ export default function CompleteProfileScreen() {
         }),
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await AsyncStorage.setItem("@hadaf/profile_complete_v1", "true").catch(() => {});
       await queryClient.invalidateQueries({ queryKey: ["userMe"] });
+      router.replace("/(tabs)" as any);
     } catch (e: any) {
       console.log("[CompleteProfile] Save failed (handled):", e);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);

@@ -96,15 +96,24 @@ function RootLayoutNav() {
 
   const serverProfileComplete = Boolean(me?.email && String(me?.name ?? "").trim());
   useEffect(() => {
-    if (serverProfileComplete) {
-      setCachedProfileOk(true);
-      AsyncStorage.setItem("@hadaf/profile_complete_v1", "true").catch(() => {});
+    if (!meLoading && !meError && me) {
+      if (serverProfileComplete) {
+        setCachedProfileOk(true);
+        AsyncStorage.setItem("@hadaf/profile_complete_v1", "true").catch(() => {});
+      } else {
+        setCachedProfileOk(false);
+        AsyncStorage.removeItem("@hadaf/profile_complete_v1").catch(() => {});
+      }
     }
-  }, [serverProfileComplete]);
+  }, [me, meLoading, meError, serverProfileComplete]);
 
-  // Never freeze on loading if offline or returning from Recents kill when profile was already completed!
-  const profileComplete = Boolean(cachedProfileOk || meError || serverProfileComplete);
-  const stillBlockingOnMe = Boolean(isSignedIn && meLoading && !cachedProfileOk);
+  // Trust authoritative server profile once loaded; fall back to cache only while loading or offline.
+  const profileComplete = Boolean(
+    !meLoading && !meError && me
+      ? serverProfileComplete
+      : (cachedProfileOk || meError || serverProfileComplete)
+  );
+  const stillBlockingOnMe = Boolean(isSignedIn && meLoading && cachedProfileOk !== true);
 
   useEffect(() => {
     if (isLoaded && !isSignedIn) {
@@ -179,28 +188,81 @@ function RootLayoutNav() {
     }
   }, [isSignedIn]);
 
-  if (!isLoaded || onboardingDone === null || stillBlockingOnMe) {
-    return <AppLoadingScreen />;
-  }
+  // Deterministic auth & profile route guard — prevents blank white screen after login or profile save
+  useEffect(() => {
+    if (!isLoaded || onboardingDone === null || stillBlockingOnMe) return;
+
+    const isAuthPath =
+      pathname === "/sign-in" ||
+      pathname === "/(auth)/sign-in" ||
+      pathname === "/sso-callback" ||
+      pathname === "/(auth)/sso-callback";
+
+    if (!isSignedIn) {
+      if (!onboardingDone) {
+        if (pathname !== "/onboarding") {
+          router.replace("/onboarding" as any);
+        }
+      } else if (!isAuthPath) {
+        router.replace("/(auth)/sign-in" as any);
+      }
+      return;
+    }
+
+    if (!profileComplete) {
+      if (pathname !== "/complete-profile") {
+        router.replace("/complete-profile" as any);
+      }
+      return;
+    }
+
+    // Signed in + profile complete: immediately leave auth/onboarding/complete-profile/root screens
+    if (
+      pathname === "/" ||
+      pathname === "/index" ||
+      pathname === "/onboarding" ||
+      pathname === "/complete-profile" ||
+      isAuthPath
+    ) {
+      const pen = getNativePenaltyStatus();
+      if (pen.active && pen.remainingMs > 0) {
+        router.replace("/penalty" as any);
+      } else if (isNativeSessionActive()) {
+        router.replace("/(tabs)/focus" as any);
+      } else {
+        router.replace("/(tabs)" as any);
+      }
+    }
+  }, [isLoaded, onboardingDone, stillBlockingOnMe, isSignedIn, profileComplete, pathname]);
+
+  const showOverlayLoader = !isLoaded || onboardingDone === null || stillBlockingOnMe;
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="index" options={{ headerShown: false }} />
-      <Stack.Protected guard={Boolean(isSignedIn) && profileComplete}>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="penalty" options={{ headerShown: false, gestureEnabled: false }} />
-      </Stack.Protected>
-      <Stack.Protected guard={Boolean(isSignedIn) && !profileComplete}>
-        <Stack.Screen name="complete-profile" options={{ headerShown: false }} />
-      </Stack.Protected>
-      {/* First launch: show the intro before sign-in / sign-up. */}
-      <Stack.Protected guard={!isSignedIn && !onboardingDone}>
-        <Stack.Screen name="onboarding" options={{ headerShown: false, animation: "fade" }} />
-      </Stack.Protected>
-      <Stack.Protected guard={!isSignedIn && Boolean(onboardingDone)}>
-        <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-      </Stack.Protected>
-    </Stack>
+    <View style={{ flex: 1, backgroundColor: "#09090B" }}>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#09090B" } }}>
+        <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Protected guard={Boolean(isSignedIn) && profileComplete}>
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="penalty" options={{ headerShown: false, gestureEnabled: false }} />
+        </Stack.Protected>
+        <Stack.Protected guard={Boolean(isSignedIn) && !profileComplete}>
+          <Stack.Screen name="complete-profile" options={{ headerShown: false }} />
+        </Stack.Protected>
+        {/* First launch: show the intro before sign-in / sign-up. */}
+        <Stack.Protected guard={!isSignedIn && !onboardingDone}>
+          <Stack.Screen name="onboarding" options={{ headerShown: false, animation: "fade" }} />
+        </Stack.Protected>
+        <Stack.Protected guard={!isSignedIn && Boolean(onboardingDone)}>
+          <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        </Stack.Protected>
+      </Stack>
+
+      {showOverlayLoader ? (
+        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999 }}>
+          <AppLoadingScreen />
+        </View>
+      ) : null}
+    </View>
   );
 }
 

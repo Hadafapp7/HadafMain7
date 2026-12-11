@@ -43,8 +43,11 @@ export default function Index() {
     queryFn: () => customFetch<any>("/api/users/me"),
   });
 
+  const serverProfileComplete = Boolean(me?.email && String(me?.name ?? "").trim());
   const profileComplete = Boolean(
-    cachedProfileOk || meError || (me?.email && String(me?.name ?? "").trim())
+    !meLoading && !meError && me
+      ? serverProfileComplete
+      : (cachedProfileOk || meError || serverProfileComplete)
   );
   const stillLoading =
     !isLoaded ||
