@@ -57,7 +57,11 @@ export default function TabLayout() {
   return (
     <View style={{ flex: 1 }}>
       <Tabs
-        screenOptions={{ headerShown: false }}
+        screenOptions={{
+          headerShown: false,
+          lazy: false,
+          freezeOnBlur: true,
+        }}
         tabBar={(props) => <AnimatedTabBar {...props} />}
       >
         <Tabs.Screen name="index"     />

@@ -29,7 +29,17 @@ import { getNativePenaltyStatus, isNativeSessionActive } from "../modules/hadaf-
 
 SplashScreen.preventAutoHideAsync();
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      gcTime: 10 * 60_000,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: true,
+      retry: 1,
+    },
+  },
+});
 
 let baseUrl: string = "https://api.hadaf.co.in";
 const domain = process.env.EXPO_PUBLIC_DOMAIN;

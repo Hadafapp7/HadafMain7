@@ -1825,14 +1825,21 @@ export default function AnalyticsScreen() {
     }
   }, [queryClient, refetchEntries, refetchSummary]);
 
+  const lastFocusSyncMsRef = React.useRef<number>(0);
+
   useFocusEffect(
     React.useCallback(() => {
       void loadLocalGoalsBackup();
-      void refetchGoals();
-      void refetchSessions();
-      void refetchEntries();
-      void refetchSummary();
-      void syncStats();
+      // Throttle heavy background syncs to once per 60s so switching to Analytics is instant (<16ms)!
+      const now = Date.now();
+      if (now - lastFocusSyncMsRef.current >= 60_000) {
+        lastFocusSyncMsRef.current = now;
+        void refetchGoals();
+        void refetchSessions();
+        void refetchEntries();
+        void refetchSummary();
+        void syncStats();
+      }
     }, [loadLocalGoalsBackup, refetchGoals, refetchSessions, refetchEntries, refetchSummary, syncStats])
   );
 

@@ -27,7 +27,7 @@ const TAB_CONFIG: Record<string, { icon: IconName; label: string }> = {
 };
 
 // ── Regular tab item ───────────────────────────────────────────────────────────
-function TabItem({
+const TabItem = React.memo(function TabItem({
   routeName,
   isFocused,
   onPress,
@@ -44,8 +44,9 @@ function TabItem({
   const rippleScale   = useSharedValue(0.5);
 
   const handlePress = () => {
-    iconScale.value = withSequence(withTiming(1.15, { duration: 90 }), withTiming(1, { duration: 90 }));
+    // Navigate immediately first, then run snappy 60ms scale micro-animation
     onPress();
+    iconScale.value = withSequence(withTiming(1.12, { duration: 60 }), withTiming(1, { duration: 60 }));
   };
 
   const iconStyle   = useAnimatedStyle(() => ({ transform: [{ scale: iconScale.value }] }));
@@ -57,7 +58,7 @@ function TabItem({
   const color = isFocused ? colors.primary : colors.outline;
 
   return (
-    <Pressable style={styles.tabItem} onPress={handlePress} android_ripple={null}>
+    <Pressable style={styles.tabItem} onPress={handlePress} hitSlop={6} android_ripple={null}>
       <View style={styles.tabInner}>
         <Animated.View style={[styles.ripple, { backgroundColor: colors.primary }, rippleStyle]} />
         <Animated.View style={iconStyle}>
@@ -74,7 +75,7 @@ function TabItem({
       </Text>
     </Pressable>
   );
-}
+});
 
 // ── Focus session FAB (centre "+" button) ──────────────────────────────────────
 function FocusFAB({ onPress, isFocused }: { onPress: () => void; isFocused: boolean }) {
