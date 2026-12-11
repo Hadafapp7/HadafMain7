@@ -3,9 +3,14 @@ package com.hadaf.hadafnative
 import android.content.Context
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.auth.api.identity.GetPhoneNumberHintIntentRequest
+import com.google.android.gms.auth.api.phone.SmsRetriever
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 
 import android.telephony.TelephonyManager
 
@@ -53,6 +58,7 @@ import java.util.Locale
 class AppBlockerModule : Module() {
   companion object {
     const val PHONE_HINT_REQUEST_CODE = 4202
+    const val SMS_CONSENT_REQUEST_CODE = 4203
     const val PREFS_NAME      = "HadafBlocker"
     const val KEY_ACTIVE      = "sessionActive"
     const val KEY_BLOCKED     = "blockedPackages"
@@ -546,7 +552,57 @@ class AppBlockerModule : Module() {
       true
     }
 
-    Events("onPhoneNumberFetched")
+    Events("onPhoneNumberFetched", "onSmsOtpReceived")
+
+    Function("startSmsOtpListener") {
+      val activity = appContext.currentActivity ?: return@Function false
+      val ctx = appContext.reactContext ?: return@Function false
+      unregisterSmsConsentReceiver(ctx)
+
+      val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+          if (intent?.action != SmsRetriever.SMS_RETRIEVED_ACTION) return
+          val extras = intent.extras ?: return
+          @Suppress("DEPRECATION")
+          val status = extras.get(SmsRetriever.EXTRA_STATUS) as? Status ?: return
+          if (status.statusCode == CommonStatusCodes.SUCCESS) {
+            @Suppress("DEPRECATION")
+            val consentIntent = extras.getParcelable<Intent>(SmsRetriever.EXTRA_CONSENT_INTENT)
+            if (consentIntent != null) {
+              try {
+                appContext.currentActivity?.startActivityForResult(consentIntent, SMS_CONSENT_REQUEST_CODE)
+              } catch (_: Exception) {}
+            }
+          }
+        }
+      }
+      smsConsentReceiver = receiver
+      val filter = IntentFilter(SmsRetriever.SMS_RETRIEVED_ACTION)
+      try {
+        ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+      } catch (_: Exception) {
+        try {
+          @Suppress("UnspecifiedRegisterReceiverFlag")
+          ctx.registerReceiver(receiver, filter)
+        } catch (_: Exception) {}
+      }
+
+      try {
+        // null sender = works with ANY SMS sender (Twilio Verify, Indian DLT shortcodes like 56161703, AWS SNS, etc.)
+        SmsRetriever.getClient(activity).startSmsUserConsent(null)
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    Function("stopSmsOtpListener") {
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        unregisterSmsConsentReceiver(ctx)
+      }
+      Unit
+    }
 
     OnActivityResult { _, payload ->
       val requestCode = payload.requestCode
@@ -562,6 +618,15 @@ class AppBlockerModule : Module() {
         } catch (e: Exception) {
           // ignore
         }
+      } else if (requestCode == SMS_CONSENT_REQUEST_CODE && resultCode == Activity.RESULT_OK && data != null) {
+        try {
+          val message = data.getStringExtra(SmsRetriever.EXTRA_SMS_MESSAGE) ?: ""
+          val match = Regex("\\b(\\d{6})\\b").find(message)
+          val code = match?.groupValues?.get(1) ?: ""
+          if (code.length == 6) {
+            sendEvent("onSmsOtpReceived", mapOf("otp" to code, "message" to message))
+          }
+        } catch (_: Exception) {}
       }
     }
 
@@ -839,6 +904,17 @@ class AppBlockerModule : Module() {
         true
       }
     }
+  }
+
+  private var smsConsentReceiver: BroadcastReceiver? = null
+
+  private fun unregisterSmsConsentReceiver(ctx: Context) {
+    smsConsentReceiver?.let { r ->
+      try {
+        ctx.unregisterReceiver(r)
+      } catch (_: Exception) {}
+    }
+    smsConsentReceiver = null
   }
 
   private fun todayDateStr(): String {

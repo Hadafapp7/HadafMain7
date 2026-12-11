@@ -184,10 +184,25 @@ async function sendTwilioVerifyOtp(e164Phone: string): Promise<boolean> {
   const digitsOnly = e164Phone.replace(/\D/g, "");
   const normalizedE164 = `+${digitsOnly}`;
   try {
+    const basicAuth = Buffer.from(`${sid}:${token}`).toString("base64");
+
+    // Cancel any existing pending verification first so Twilio Verify ALWAYS generates
+    // a brand-new 6-digit OTP on every login or resend (instead of reusing the previous code).
+    await fetch(
+      `https://verify.twilio.com/v2/Services/${encodeURIComponent(verifySid)}/Verifications/${encodeURIComponent(normalizedE164)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ Status: "canceled" }).toString(),
+      }
+    ).catch(() => {});
+
     const form = new URLSearchParams();
     form.append("To", normalizedE164);
     form.append("Channel", "sms");
-    const basicAuth = Buffer.from(`${sid}:${token}`).toString("base64");
     const resp = await fetch(
       `https://verify.twilio.com/v2/Services/${encodeURIComponent(verifySid)}/Verifications`,
       {

@@ -603,3 +603,32 @@ export function consumePendingCompletedSession(): boolean {
     return false;
   }
 }
+
+/**
+ * Starts Android Google Play Services SMS User Consent API listener.
+ * Automatically prompts 1-tap OTP autofill for incoming verification SMS from ANY sender
+ * (including Twilio Verify / Indian DLT shortcodes) and returns an unsubscribe cleanup function.
+ */
+export function startSmsOtpListener(onOtp: (otp: string) => void): () => void {
+  if (!isAndroid || !AppBlockerNative || typeof AppBlockerNative.startSmsOtpListener !== "function") {
+    return () => {};
+  }
+  let sub: { remove?: () => void } | null = null;
+  try {
+    const emitter = new EventEmitter(AppBlockerNative);
+    sub = (emitter as any).addListener("onSmsOtpReceived", (event: { otp?: string }) => {
+      if (event?.otp && /^\d{6}$/.test(event.otp)) {
+        onOtp(event.otp);
+      }
+    });
+    AppBlockerNative.startSmsOtpListener();
+  } catch {}
+  return () => {
+    try {
+      sub?.remove?.();
+      if (typeof AppBlockerNative.stopSmsOtpListener === "function") {
+        AppBlockerNative.stopSmsOtpListener();
+      }
+    } catch {}
+  };
+}

@@ -33,7 +33,7 @@ import {
   validatePhoneForCountry,
   type CountryOption,
 } from "@/lib/countries";
-import { getDevicePhoneNumber, requestPhoneNumberHint, addPhoneNumberListener, showNativeNotification } from "../../modules/hadaf-native/src";
+import { getDevicePhoneNumber, requestPhoneNumberHint, addPhoneNumberListener, showNativeNotification, startSmsOtpListener } from "../../modules/hadaf-native/src";
 
 export default function SignInScreen() {
   const insets = useSafeAreaInsets();
@@ -159,8 +159,16 @@ export default function SignInScreen() {
 
   const otpRef = useRef<TextInput>(null);
   const pollingRef = useRef<any>(null);
+  const smsCleanupRef = useRef<(() => void) | null>(null);
   const pendingPhoneRef = useRef<string>("");
   const devOtpRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      smsCleanupRef.current?.();
+      smsCleanupRef.current = null;
+    };
+  }, []);
 
   const getMailTmDomain = async (): Promise<string> => {
     try {
@@ -397,6 +405,14 @@ export default function SignInScreen() {
 
       try {
         console.log("[SignIn] Requesting a fresh one-time code for:", fullPhone);
+        // Start native Android SMS User Consent listener BEFORE requesting SMS so it catches fast deliveries
+        if (Platform.OS === "android") {
+          smsCleanupRef.current?.();
+          smsCleanupRef.current = startSmsOtpListener((receivedOtp) => {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            handleOTPChange(receivedOtp);
+          });
+        }
         const otpReq = await customFetch<{ sent?: boolean; smsDelivered?: boolean; devOtp?: string; error?: string }>("/api/auth/phone-otp/request", {
           method: "POST",
           body: JSON.stringify({ phone: fullPhone, country: selectedCountryRef.current.code }),
@@ -1072,6 +1088,9 @@ export default function SignInScreen() {
                   onChangeText={handleOTPChange}
                   onSubmitEditing={() => verifyCode(otp)}
                   keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  autoComplete="sms-otp"
+                  importantForAutofill="yes"
                   returnKeyType="done"
                   maxLength={6}
                   style={styles.hiddenInput}
@@ -1394,10 +1413,10 @@ const styles = StyleSheet.create({
     borderRadius: 1,
   },
   hiddenInput: {
-    position: "absolute",
-    width: 1,
-    height: 1,
-    opacity: 0,
+    ...StyleSheet.absoluteFillObject,
+    opacity: 0.01,
+    color: "transparent",
+    backgroundColor: "transparent",
   },
   resend: {
     fontSize: 13,
