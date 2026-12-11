@@ -71,6 +71,8 @@ class AppBlockerModule : Module() {
     const val KEY_FORFEIT_STRIKES       = "forfeitPenaltyStrikes"
     const val KEY_DOOM_SCORE            = "liveDoomScoreFloat"
     const val KEY_DOOM_TARGET           = "liveDoomTarget"
+    const val KEY_DAILY_SCREENTIME_MINS   = "dailyScreenTimeMins"
+    const val KEY_DAILY_SCREENTIME_TARGET = "dailyScreenTimeTargetMins"
     const val KEY_DOOM_LAST_TICK        = "liveDoomLastTickMs"
     const val KEY_DOOM_DAY              = "liveDoomDayStr"
     const val KEY_PENALTY_IS_COOLDOWN   = "penaltyIsCoolDown"
@@ -734,6 +736,26 @@ class AppBlockerModule : Module() {
           p.edit().putFloat(KEY_DOOM_SCORE, clamped).apply()
           HadafAccessibilityService.instance?.syncDoomScoreFloor(clamped)
         }
+      }
+      Unit
+    }
+
+    Function("setDailyScreenTimeTarget") { minutes: Int ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val clamped = minutes.coerceIn(30, 300)
+        prefs(ctx).edit().putInt(KEY_DAILY_SCREENTIME_TARGET, clamped).apply()
+        HadafAccessibilityService.instance?.updateDailyScreenTimeTarget(clamped)
+      }
+      Unit
+    }
+
+    Function("syncDailyScreenTimeMinutes") { minutes: Int ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val clamped = minutes.coerceAtLeast(0).toFloat()
+        prefs(ctx).edit().putFloat(KEY_DAILY_SCREENTIME_MINS, clamped).apply()
+        HadafAccessibilityService.instance?.syncDailyScreenTime(clamped)
       }
       Unit
     }

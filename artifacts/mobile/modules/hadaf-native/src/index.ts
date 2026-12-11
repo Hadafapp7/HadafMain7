@@ -546,6 +546,24 @@ export function syncInitialNativeDoomScore(score: number): void {
   } catch {}
 }
 
+export function setNativeScreenTimeTarget(minutes: number): void {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.setDailyScreenTimeTarget !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.setDailyScreenTimeTarget(Math.max(30, Math.min(300, Math.round(minutes))));
+  } catch {}
+}
+
+export function syncNativeScreenTimeMinutes(minutes: number): void {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.syncDailyScreenTimeMinutes !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.syncDailyScreenTimeMinutes(Math.max(0, Math.round(minutes)));
+  } catch {}
+}
+
 export function triggerNativeCoolDown(reason: string): {
   durationMinutes: number;
   endMs: number;

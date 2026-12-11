@@ -2,16 +2,216 @@ import React, { useEffect, useRef } from "react";
 import {
   Animated,
   Easing,
-  Image,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-
-const LOGO = require("../assets/images/icon.png");
+import Svg, { Path } from "react-native-svg";
 
 interface AppLoadingScreenProps {
   message?: string;
+}
+
+const ELASTIC_SPIN = Easing.bezier(0.175, 0.885, 0.32, 1.275);
+
+/**
+ * Hadaf Trademark H-Infinity Monogram (two slanted pillars woven through ∞)
+ */
+function HadafMonogram({
+  size = 44,
+  color = "#FFFFFF",
+  maskColor = "#09090B",
+  accentColor = "#22C55E",
+}: {
+  size?: number;
+  color?: string;
+  maskColor?: string;
+  accentColor?: string;
+}) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 100 100" fill="none">
+      {/* Left & Right slanted H pillars */}
+      <Path d="M36 14 L22 86" stroke={color} strokeWidth={7.2} strokeLinecap="square" />
+      <Path d="M78 14 L64 86" stroke={color} strokeWidth={7.2} strokeLinecap="square" />
+      {/* Woven crossover cutout */}
+      <Path
+        d="M27 36 C11 36, 11 64, 27 64 C41 64, 59 36, 73 36 C89 36, 89 64, 73 64 C59 64, 41 36, 27 36 Z"
+        stroke={maskColor}
+        strokeWidth={11.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      {/* Signature Hadaf Infinity Loop */}
+      <Path
+        d="M27 36 C11 36, 11 64, 27 64 C41 64, 59 36, 73 36 C89 36, 89 64, 73 64 C59 64, 41 36, 27 36 Z"
+        stroke={color}
+        strokeWidth={6.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      {/* Precision focus accent highlight on center crossover */}
+      <Path
+        d="M41 56 C48 48, 52 44, 59 44"
+        stroke={accentColor}
+        strokeWidth={6.4}
+        strokeLinecap="round"
+        fill="none"
+      />
+    </Svg>
+  );
+}
+
+/**
+ * 5-arc staggered elastic kinetic orbital spinner inspired by nested semi-circle waves,
+ * custom-engineered around the Hadaf H∞ trademark.
+ */
+function HadafKineticOrbital({
+  size = 132,
+  light = false,
+}: {
+  size?: number;
+  light?: boolean;
+}) {
+  const arc0 = useRef(new Animated.Value(0)).current;
+  const arc1 = useRef(new Animated.Value(0)).current;
+  const arc2 = useRef(new Animated.Value(0)).current;
+  const arc3 = useRef(new Animated.Value(0)).current;
+  const arc4 = useRef(new Animated.Value(0)).current;
+  const pulse = useRef(new Animated.Value(0.96)).current;
+
+  useEffect(() => {
+    const anims = [arc0, arc1, arc2, arc3, arc4];
+    const loops: Animated.CompositeAnimation[] = [];
+    const timers: ReturnType<typeof setTimeout>[] = [];
+
+    anims.forEach((val, idx) => {
+      const startLoop = () => {
+        const loop = Animated.loop(
+          Animated.sequence([
+            Animated.delay(240),
+            Animated.timing(val, {
+              toValue: 1,
+              duration: 1760,
+              easing: ELASTIC_SPIN,
+              useNativeDriver: true,
+            }),
+            Animated.timing(val, {
+              toValue: 0,
+              duration: 0,
+              useNativeDriver: true,
+            }),
+          ])
+        );
+        loops.push(loop);
+        loop.start();
+      };
+
+      // Stagger each concentric orbital ring by 55ms for the cascading wave effect
+      if (idx === 0) {
+        startLoop();
+      } else {
+        timers.push(setTimeout(startLoop, idx * 55));
+      }
+    });
+
+    const breathe = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1.05,
+          duration: 1000,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0.95,
+          duration: 1000,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    breathe.start();
+
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+      loops.forEach((l) => l.stop());
+      breathe.stop();
+    };
+  }, [arc0, arc1, arc2, arc3, arc4, pulse]);
+
+  const animValues = [arc0, arc1, arc2, arc3, arc4];
+  const ringColors = light
+    ? [
+        "rgba(9, 9, 11, 0.94)",
+        "rgba(39, 39, 42, 0.74)",
+        "rgba(82, 82, 91, 0.56)",
+        "rgba(113, 113, 122, 0.40)",
+        "#16A34A",
+      ]
+    : [
+        "rgba(255, 255, 255, 0.96)",
+        "rgba(212, 212, 216, 0.78)",
+        "rgba(161, 161, 170, 0.62)",
+        "rgba(113, 113, 122, 0.48)",
+        "#22C55E",
+      ];
+
+  const half = size / 2;
+  const strokeBase = size >= 110 ? 2.8 : 2.0;
+  const ringStep = size * 0.115;
+
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      {animValues.map((val, i) => {
+        const diameter = Math.max(24, size - 6 - i * ringStep);
+        const topOffset = (size - diameter) / 2;
+        const spin = val.interpolate({
+          inputRange: [0, 1],
+          outputRange: ["0deg", "360deg"],
+        });
+
+        return (
+          <Animated.View
+            key={i}
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              width: size,
+              height: size,
+              transform: [{ rotate: spin }],
+            }}
+          >
+            {/* Upper-half clipping window replicates the semi-circular orbital wave */}
+            <View style={{ width: size, height: half, overflow: "hidden" }}>
+              <View
+                style={{
+                  position: "absolute",
+                  top: topOffset,
+                  left: (size - diameter) / 2,
+                  width: diameter,
+                  height: diameter,
+                  borderRadius: diameter / 2,
+                  borderWidth: Math.max(1.5, strokeBase - i * 0.18),
+                  borderColor: ringColors[i],
+                }}
+              />
+            </View>
+          </Animated.View>
+        );
+      })}
+
+      <Animated.View style={{ transform: [{ scale: pulse }] }}>
+        <HadafMonogram
+          size={Math.round(size * 0.34)}
+          color={light ? "#09090B" : "#FFFFFF"}
+          maskColor={light ? "#F4F4F5" : "#09090B"}
+          accentColor={light ? "#16A34A" : "#22C55E"}
+        />
+      </Animated.View>
+    </View>
+  );
 }
 
 export function HadafInlineLoader({
@@ -23,96 +223,14 @@ export function HadafInlineLoader({
   compact?: boolean;
   light?: boolean;
 }) {
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const rotateAnim = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    const breathing = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.06,
-          duration: 1000,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 0.96,
-          duration: 1000,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-
-    const rotating = Animated.loop(
-      Animated.timing(rotateAnim, {
-        toValue: 1,
-        duration: 1500,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      })
-    );
-
-    breathing.start();
-    rotating.start();
-
-    return () => {
-      breathing.stop();
-      rotating.stop();
-    };
-  }, [pulseAnim, rotateAnim]);
-
-  const spin = rotateAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["0deg", "360deg"],
-  });
-
-  const ringSize = compact ? 52 : 68;
-  const logoSize = compact ? 38 : 50;
-
   return (
-    <View style={[styles.inlineContainer, compact && { paddingVertical: 20 }]}>
-      <View style={[styles.centerBox, { width: ringSize + 8, height: ringSize + 8 }]}>
-        <Animated.View
-          style={[
-            styles.rotatingRing,
-            {
-              width: ringSize,
-              height: ringSize,
-              borderRadius: ringSize / 2,
-              borderTopColor: light ? "rgba(0,0,0,0.65)" : "rgba(255,255,255,0.55)",
-              borderRightColor: light ? "rgba(0,0,0,0.18)" : "rgba(255,255,255,0.15)",
-              transform: [{ rotate: spin }],
-            },
-          ]}
-        />
-        <Animated.View
-          style={[
-            styles.logoWrap,
-            {
-              width: logoSize,
-              height: logoSize,
-              borderRadius: Math.round(logoSize * 0.28),
-              transform: [{ scale: pulseAnim }],
-            },
-          ]}
-        >
-          <Image
-            source={LOGO}
-            style={{
-              width: logoSize - 2,
-              height: logoSize - 2,
-              borderRadius: Math.round((logoSize - 2) * 0.26),
-            }}
-            resizeMode="cover"
-          />
-        </Animated.View>
-      </View>
+    <View style={[styles.inlineContainer, compact && { paddingVertical: 18 }]}>
+      <HadafKineticOrbital size={compact ? 72 : 92} light={light} />
       {message ? (
         <Text
           style={[
             styles.inlineMessage,
-            light && { color: "rgba(0,0,0,0.55)" },
+            light && { color: "rgba(9, 9, 11, 0.58)" },
           ]}
         >
           {message.toUpperCase()}
@@ -123,108 +241,10 @@ export function HadafInlineLoader({
 }
 
 export default function AppLoadingScreen({ message }: AppLoadingScreenProps) {
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const glowAnim = useRef(new Animated.Value(0.4)).current;
-  const rotateAnim = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    // Breathing scale animation on the logo
-    const breathing = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.05,
-          duration: 1200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 0.97,
-          duration: 1200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-
-    // Glowing aura pulse
-    const glowing = Animated.loop(
-      Animated.sequence([
-        Animated.timing(glowAnim, {
-          toValue: 0.8,
-          duration: 1200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(glowAnim, {
-          toValue: 0.3,
-          duration: 1200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-
-    // Subtle spinner ring rotation
-    const rotating = Animated.loop(
-      Animated.timing(rotateAnim, {
-        toValue: 1,
-        duration: 1800,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      })
-    );
-
-    breathing.start();
-    glowing.start();
-    rotating.start();
-
-    return () => {
-      breathing.stop();
-      glowing.stop();
-      rotating.stop();
-    };
-  }, [pulseAnim, glowAnim, rotateAnim]);
-
-  const spin = rotateAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["0deg", "360deg"],
-  });
-
   return (
     <View style={styles.container}>
       <View style={styles.centerBox}>
-        <View style={styles.logoRingBox}>
-          {/* Glowing aura ring behind the logo */}
-          <Animated.View
-            style={[
-              styles.glowRing,
-              {
-                transform: [{ scale: pulseAnim }],
-                opacity: glowAnim,
-              },
-            ]}
-          />
-
-          {/* Outer subtle rotating ring */}
-          <Animated.View
-            style={[
-              styles.rotatingRing,
-              { transform: [{ rotate: spin }] },
-            ]}
-          />
-
-          {/* Hadaf Brand Logo with breathing pulse */}
-          <Animated.View
-            style={[
-              styles.logoWrap,
-              { transform: [{ scale: pulseAnim }] },
-            ]}
-          >
-            <Image source={LOGO} style={styles.logoImage} resizeMode="cover" />
-          </Animated.View>
-        </View>
-
-        {/* Brand Name */}
+        <HadafKineticOrbital size={136} light={false} />
         <Text style={styles.brandTitle}>HADAF</Text>
         <Text style={styles.tagline}>{message || "STAY FOCUSED"}</Text>
       </View>
@@ -235,7 +255,7 @@ export default function AppLoadingScreen({ message }: AppLoadingScreenProps) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#0D0D0D",
+    backgroundColor: "#09090B",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -243,68 +263,25 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  logoRingBox: {
-    width: 124,
-    height: 124,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  glowRing: {
-    position: "absolute",
-    width: 124,
-    height: 124,
-    borderRadius: 62,
-    backgroundColor: "rgba(255, 255, 255, 0.08)",
-  },
-  rotatingRing: {
-    position: "absolute",
-    width: 104,
-    height: 104,
-    borderRadius: 52,
-    borderWidth: 2,
-    borderColor: "transparent",
-    borderTopColor: "rgba(255, 255, 255, 0.45)",
-    borderRightColor: "rgba(255, 255, 255, 0.12)",
-  },
-  logoWrap: {
-    width: 80,
-    height: 80,
-    borderRadius: 22,
-    overflow: "hidden",
-    backgroundColor: "#161616",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.14)",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 16,
-    elevation: 8,
-  },
-  logoImage: {
-    width: 78,
-    height: 78,
-    borderRadius: 20,
-  },
   brandTitle: {
     marginTop: 24,
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: "700",
-    letterSpacing: 6,
+    letterSpacing: 6.5,
     color: "#FFFFFF",
+    paddingLeft: 6.5,
   },
   tagline: {
-    marginTop: 6,
+    marginTop: 7,
     fontSize: 11,
-    letterSpacing: 2.5,
-    color: "rgba(255, 255, 255, 0.45)",
+    letterSpacing: 2.6,
+    color: "rgba(255, 255, 255, 0.48)",
     fontWeight: "500",
   },
   inlineContainer: {
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 36,
+    paddingVertical: 32,
     gap: 12,
   },
   inlineMessage: {
@@ -315,4 +292,3 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
 });
-

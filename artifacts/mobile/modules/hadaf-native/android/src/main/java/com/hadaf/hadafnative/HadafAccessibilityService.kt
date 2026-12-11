@@ -166,6 +166,8 @@ class HadafAccessibilityService : AccessibilityService() {
   private var currentForegroundPkg: String = ""
   private var doomScoreFloat: Float = 0f
   private var doomTarget: Int = 60
+  private var dailyScreenTimeFloat: Float = 0f
+  private var dailyScreenTimeTarget: Int = 180
   private var lastDoomPersistMs: Long = 0L
 
   // 1-minute quit warning state
@@ -294,7 +296,13 @@ class HadafAccessibilityService : AccessibilityService() {
     if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
       if (isDoomscrollApp(pkg)) {
         val warnLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
-        miniPlayer.showOrUpdate(doomScoreFloat.roundToInt(), doomTarget, warnLeft)
+        miniPlayer.showOrUpdate(
+          doomScoreFloat.roundToInt(),
+          doomTarget,
+          dailyScreenTimeFloat.roundToInt(),
+          dailyScreenTimeTarget,
+          warnLeft
+        )
       } else {
         // Immediate hide on Home launcher or non-doomscroll app -> zero delay!
         miniPlayer.hide(immediate = isLauncherPkg(pkg))
@@ -363,16 +371,28 @@ class HadafAccessibilityService : AccessibilityService() {
       }
     }
 
-    // 4. Point 1: Monotonic DoomScore Engine (ONLY increases on social media — NEVER decreases on its own!)
+    // 4. Point 1: Monotonic DoomScore + Live Daily Screen Time Engine
     //    Resets only after completing a Cool Down timer (30 -> 50 -> 70) or at midnight.
     resetIfNewDay()
+
+    // Increment daily screen time live whenever user is actively using any real app
+    val inActiveApp = screenOn &&
+      currentForegroundPkg.isNotEmpty() &&
+      currentForegroundPkg != packageName &&
+      !isLauncherPkg(currentForegroundPkg) &&
+      !isTransientSystemPkg(currentForegroundPkg)
+    if (inActiveApp) {
+      dailyScreenTimeFloat += (1f / 60f)
+    }
+
     val inSocialApp = screenOn && isDoomscrollApp(currentForegroundPkg) && penaltyEndMs <= now
 
     if (inSocialApp) {
       doomScoreFloat = min(100f, doomScoreFloat + (1f / 60f))
       val scoreInt = doomScoreFloat.roundToInt()
+      val screenMinsInt = dailyScreenTimeFloat.roundToInt()
 
-      if (scoreInt > doomTarget) {
+      if (scoreInt > doomTarget || screenMinsInt > dailyScreenTimeTarget) {
         if (!warningActive) {
           startOneMinuteQuitWarning(now)
         } else if (now >= warningDeadlineMs) {
@@ -386,7 +406,7 @@ class HadafAccessibilityService : AccessibilityService() {
       }
 
       val warnSecsLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
-      miniPlayer.showOrUpdate(scoreInt, doomTarget, warnSecsLeft)
+      miniPlayer.showOrUpdate(scoreInt, doomTarget, screenMinsInt, dailyScreenTimeTarget, warnSecsLeft)
     } else {
       // User is off social media (or screen is off) -> hide mini-player & cancel warning (NO decay!)
       miniPlayer.hide(immediate = !screenOn)
@@ -668,6 +688,16 @@ class HadafAccessibilityService : AccessibilityService() {
     }
   }
 
+  fun updateDailyScreenTimeTarget(targetMins: Int) {
+    dailyScreenTimeTarget = targetMins.coerceIn(30, 300)
+  }
+
+  fun syncDailyScreenTime(minutes: Float) {
+    val safe = minutes.coerceAtLeast(0f)
+    // Authoritative sync from Digital Wellbeing UsageStats so mini-player matches Dashboard 1:1
+    dailyScreenTimeFloat = safe
+  }
+
   private fun todayStr(): String {
     return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
   }
@@ -679,10 +709,12 @@ class HadafAccessibilityService : AccessibilityService() {
       doomScoreFloat = 0f
       warningActive = false
       warningDeadlineMs = 0L
+      dailyScreenTimeFloat = 0f
       prefs.edit()
         .putString(AppBlockerModule.KEY_DOOM_DAY, today)
         .putInt(AppBlockerModule.KEY_DOOM_STRIKES, 0)
         .putFloat(AppBlockerModule.KEY_DOOM_SCORE, 0f)
+        .putFloat(AppBlockerModule.KEY_DAILY_SCREENTIME_MINS, 0f)
         .apply()
     }
   }
@@ -745,6 +777,7 @@ class HadafAccessibilityService : AccessibilityService() {
   fun syncStateFromPrefs() {
     val now = System.currentTimeMillis()
     doomTarget = prefs.getInt(AppBlockerModule.KEY_DOOM_TARGET, 60).coerceIn(10, 90)
+    dailyScreenTimeTarget = prefs.getInt(AppBlockerModule.KEY_DAILY_SCREENTIME_TARGET, 180).coerceIn(30, 300)
 
     val prefActive = prefs.getBoolean(AppBlockerModule.KEY_ACTIVE, false)
     val prefEnd = prefs.getLong(AppBlockerModule.KEY_SESSION_END, 0L)
@@ -778,12 +811,15 @@ class HadafAccessibilityService : AccessibilityService() {
     // Point 1: Monotonic DoomScore — never decreases on its own!
     val saved = prefs.getFloat(AppBlockerModule.KEY_DOOM_SCORE, 0f)
     doomScoreFloat = saved.coerceIn(0f, 100f)
+    dailyScreenTimeFloat = prefs.getFloat(AppBlockerModule.KEY_DAILY_SCREENTIME_MINS, 0f).coerceAtLeast(0f)
+    dailyScreenTimeTarget = prefs.getInt(AppBlockerModule.KEY_DAILY_SCREENTIME_TARGET, 180).coerceIn(30, 300)
     lastDoomPersistMs = System.currentTimeMillis()
   }
 
   private fun persistDoomScore() {
     prefs.edit()
       .putFloat(AppBlockerModule.KEY_DOOM_SCORE, doomScoreFloat)
+      .putFloat(AppBlockerModule.KEY_DAILY_SCREENTIME_MINS, dailyScreenTimeFloat)
       .putLong(AppBlockerModule.KEY_DOOM_LAST_TICK, System.currentTimeMillis())
       .apply()
   }

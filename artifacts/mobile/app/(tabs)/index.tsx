@@ -40,7 +40,14 @@ import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
 import { useColors } from "@/hooks/useColors";
 import { checkAndNotifyTargetAlerts } from "@/lib/targetAlerts";
-import { isSocialOrGameApp, localDayKey, useTargetMinutes } from "@/lib/usageStats";
+import {
+  isSocialOrGameApp,
+  localDayKey,
+  MAX_TARGET,
+  MIN_TARGET,
+  TARGET_STEP,
+  useTargetMinutes,
+} from "@/lib/usageStats";
 import {
   type AppUsageSummaryItem,
   type FocusSession,
@@ -62,6 +69,7 @@ import {
   requestUsagePermission,
   setNativeDoomScoreTarget,
   syncInitialNativeDoomScore,
+  syncNativeScreenTimeMinutes,
 } from "../../modules/hadaf-native/src";
 
 const isWeb    = Platform.OS === "web";
@@ -734,6 +742,135 @@ function TargetDoomScoreModal({
   );
 }
 
+// ─── Target Screen Time Modal (Max 5 hours / 300 mins cap, synced with Analytics & Mini-Player) ───
+
+const SCREEN_TIME_PRESETS = [60, 120, 180, 240, 300];
+
+function TargetScreenTimeModal({
+  visible,
+  currentTarget,
+  currentScreenMinutes,
+  onSave,
+  onClose,
+}: {
+  visible: boolean;
+  currentTarget: number;
+  currentScreenMinutes: number;
+  onSave: (targetMinutes: number) => void;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState<number>(Math.min(MAX_TARGET, Math.max(MIN_TARGET, currentTarget)));
+
+  useEffect(() => {
+    if (visible) {
+      setDraft(Math.min(MAX_TARGET, Math.max(MIN_TARGET, currentTarget)));
+    }
+  }, [visible, currentTarget]);
+
+  if (!visible) return null;
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <TouchableOpacity style={styles.calOuter} activeOpacity={1} onPress={onClose}>
+        <BlurView intensity={24} tint="dark" style={StyleSheet.absoluteFill} />
+        <View
+          style={styles.doomModalCard}
+          onStartShouldSetResponder={() => true}
+          onTouchEnd={(e) => e.stopPropagation()}
+        >
+          <View style={styles.goalsSheetHeader}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <MaterialIcons name="schedule" size={20} color="#000" />
+              <Text style={styles.goalsSheetTitle}>TARGET SCREEN TIME</Text>
+            </View>
+            <TouchableOpacity onPress={onClose} hitSlop={14}>
+              <MaterialIcons name="close" size={20} color="#777" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.doomInfoBox}>
+            <Text style={styles.doomInfoText}>
+              Set your daily screen time limit across all apps (max 5h). Syncs automatically with Analytics and the floating Hadaf mini-player.
+            </Text>
+          </View>
+
+          <View style={styles.doomStepperRow}>
+            <TouchableOpacity
+              style={[styles.doomStepperBtn, draft <= MIN_TARGET && { opacity: 0.35 }]}
+              disabled={draft <= MIN_TARGET}
+              onPress={() => {
+                Haptics.selectionAsync();
+                setDraft((v) => Math.max(MIN_TARGET, v - TARGET_STEP));
+              }}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="remove" size={22} color="#000" />
+            </TouchableOpacity>
+
+            <View style={{ alignItems: "center", minWidth: 120 }}>
+              <Text style={styles.doomTargetBigNum}>{formatDuration(draft)}</Text>
+              <Text style={styles.doomTargetUnit}>DAILY LIMIT · CAP 5H</Text>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.doomStepperBtn, draft >= MAX_TARGET && { opacity: 0.35 }]}
+              disabled={draft >= MAX_TARGET}
+              onPress={() => {
+                Haptics.selectionAsync();
+                setDraft((v) => Math.min(MAX_TARGET, v + TARGET_STEP));
+              }}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="add" size={22} color="#000" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.doomPresetsRow}>
+            {SCREEN_TIME_PRESETS.map((p) => {
+              const active = draft === p;
+              return (
+                <TouchableOpacity
+                  key={p}
+                  style={[styles.doomPresetChip, active && styles.doomPresetChipActive]}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setDraft(p);
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.doomPresetChipText, active && { color: "#fff" }]}>
+                    {formatDuration(p)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={styles.doomCurrentCompare}>
+            Today&apos;s Screen Time:{" "}
+            <Text style={{ fontFamily: "Inter_700Bold", color: currentScreenMinutes <= draft ? "#16a34a" : "#dc2626" }}>
+              {formatDuration(currentScreenMinutes)}
+            </Text>{" "}
+            ({currentScreenMinutes <= draft ? "Within Target" : "Above Target"})
+          </Text>
+
+          <TouchableOpacity
+            style={styles.logSubmitBtn}
+            activeOpacity={0.85}
+            onPress={() => {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              onSave(Math.min(MAX_TARGET, Math.max(MIN_TARGET, draft)));
+              onClose();
+            }}
+          >
+            <Text style={styles.logSubmitBtnText}>SET DAILY TARGET ({formatDuration(draft)})</Text>
+          </TouchableOpacity>
+        </View>
+      </TouchableOpacity>
+    </Modal>
+  );
+}
+
 // ─── Goals Status Modal ───────────────────────────────────────────────────────
 
 function GoalsStatusModal({ visible, onClose, goals }: {
@@ -1024,11 +1161,12 @@ export default function HomeScreen() {
   const [showLogUsage, setShowLogUsage] = useState(false);
   const [showOptIn, setShowOptIn] = useState(false);
   const [showDoomTargetModal, setShowDoomTargetModal] = useState(false);
+  const [showScreenTargetModal, setShowScreenTargetModal] = useState(false);
   const [targetDoomScore, setTargetDoomScore] = useState<number | null>(null);
   const [refreshAnimKey, setRefreshAnimKey] = useState(0);
   const [localGoalsBackup, setLocalGoalsBackup] = useState<Goal[]>([]);
   const [dismissedGoalIds, setDismissedGoalIds] = useState<string[]>([]);
-  const [targetDailyMinutes] = useTargetMinutes();
+  const [targetDailyMinutes, setTargetDailyMinutes] = useTargetMinutes();
 
   const loadLocalGoalSyncState = React.useCallback(async () => {
     try {
@@ -1504,12 +1642,21 @@ export default function HomeScreen() {
   const topApps = (usedTodayApps.length > 0 ? usedTodayApps : sortedByToday).slice(0, 5);
   const maxAppMinutes = Math.max(1, ...topApps.map((a) => a.dailyMinutes));
 
-  // Total Screen Time & DoomScore: calculated ONLY from Social Media apps and Games!
+  // Total Screen Time: accurate sum of ALL apps used today (matches Android Digital Wellbeing & Analytics)
+  const totalScreenMinutes = mergedUsage.reduce((sum, app) => sum + app.dailyMinutes, 0);
+
+  // Sync live daily screen time down to native so the floating mini-player stays 100% accurate
+  useEffect(() => {
+    if (totalScreenMinutes >= 0) {
+      syncNativeScreenTimeMinutes(totalScreenMinutes);
+    }
+  }, [totalScreenMinutes]);
+
+  // DoomScore: calculated from Social Media apps and Games
   const socialAndGameApps = mergedUsage.filter((app) =>
     isSocialOrGameApp(app.appName, app.category, app.packageName)
   );
   const distractingMinutes = socialAndGameApps.reduce((sum, app) => sum + app.dailyMinutes, 0);
-  const totalScreenMinutes = distractingMinutes;
 
   // Dynamic limit: 120 minutes (2 hours) allowed across social media & games (scaled by active social/game apps, max 240m)
   const activeSocialOrGameCount = Math.max(
@@ -1535,21 +1682,21 @@ export default function HomeScreen() {
   const doomScore =
     liveNativeDoom !== null ? liveNativeDoom : computedDoomScore;
 
-  // Weekly average screen time & weekly average DoomScore (ONLY Social Media & Games)
+  // Weekly average screen time (ALL apps, matching Total Screen Time)
   const avgScreenTime = React.useMemo(() => {
-    if (socialAndGameApps.length > 0 && deviceUsage.length > 0) {
-      const totalWeeklySocialAndGames = socialAndGameApps.reduce(
+    if (mergedUsage.length > 0 && deviceUsage.length > 0) {
+      const totalWeeklyAllApps = mergedUsage.reduce(
         (sum, app) => sum + (app.totalMinutes || app.dailyMinutes),
         0
       );
-      return Math.round(totalWeeklySocialAndGames / 7);
+      return Math.round(totalWeeklyAllApps / 7);
     }
-    const perDaySocial = new Map<string, number>();
+    const perDayAll = new Map<string, number>();
     const perAppDayMax = new Map<string, { day: string; mins: number }>();
     for (const entry of entries) {
       const entryDate = new Date(entry.loggedAt);
       const diffDays = Math.ceil(Math.abs(Date.now() - entryDate.getTime()) / 86_400_000);
-      if (diffDays <= 7 && isSocialOrGameApp(entry.appName, entry.category)) {
+      if (diffDays <= 7) {
         const dayStr = localDayKey(entryDate);
         const key = `${dayStr}|${entry.appName.toLowerCase()}`;
         const prev = perAppDayMax.get(key);
@@ -1559,14 +1706,26 @@ export default function HomeScreen() {
       }
     }
     for (const item of perAppDayMax.values()) {
-      perDaySocial.set(item.day, (perDaySocial.get(item.day) ?? 0) + item.mins);
+      perDayAll.set(item.day, (perDayAll.get(item.day) ?? 0) + item.mins);
     }
-    if (perDaySocial.size === 0) return distractingMinutes;
-    const sum = Array.from(perDaySocial.values()).reduce((a, b) => a + b, 0);
-    return Math.round(sum / perDaySocial.size);
-  }, [socialAndGameApps, deviceUsage.length, entries, distractingMinutes]);
+    if (perDayAll.size === 0) return totalScreenMinutes;
+    const sum = Array.from(perDayAll.values()).reduce((a, b) => a + b, 0);
+    return Math.round(sum / perDayAll.size);
+  }, [mergedUsage, deviceUsage.length, entries, totalScreenMinutes]);
 
-  const avgDoomScore = calculateDoomScore(avgScreenTime);
+  // Weekly average social/game minutes for avgDoomScore
+  const avgSocialMinutes = React.useMemo(() => {
+    if (socialAndGameApps.length > 0 && deviceUsage.length > 0) {
+      const totalWeeklySocialAndGames = socialAndGameApps.reduce(
+        (sum, app) => sum + (app.totalMinutes || app.dailyMinutes),
+        0
+      );
+      return Math.round(totalWeeklySocialAndGames / 7);
+    }
+    return distractingMinutes;
+  }, [socialAndGameApps, deviceUsage.length, distractingMinutes]);
+
+  const avgDoomScore = calculateDoomScore(avgSocialMinutes);
 
   const progressColor = doomScore < 30 ? "#4ade80" : doomScore < 70 ? "#facc15" : "#f87171";
 
@@ -1596,6 +1755,13 @@ export default function HomeScreen() {
         currentDoomScore={doomScore}
         onSave={handleSaveTargetDoomScore}
         onClose={() => setShowDoomTargetModal(false)}
+      />
+      <TargetScreenTimeModal
+        visible={showScreenTargetModal}
+        currentTarget={targetDailyMinutes}
+        currentScreenMinutes={totalScreenMinutes}
+        onSave={(mins) => setTargetDailyMinutes(mins)}
+        onClose={() => setShowScreenTargetModal(false)}
       />
       <SelectAppsModal
         visible={showLogUsage}
@@ -1636,9 +1802,19 @@ export default function HomeScreen() {
           entering={isWeb ? undefined : FadeInDown.delay(60).springify()}
           style={styles.statRow}
         >
-          {/* Screen Time */}
-          <View style={styles.statCard}>
-            <Text style={styles.statLabel}>SCREEN TIME</Text>
+          {/* Screen Time (Clickable to set Daily Target Screen Time) */}
+          <TouchableOpacity
+            style={styles.statCard}
+            activeOpacity={0.85}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setShowScreenTargetModal(true);
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={styles.statLabel}>SCREEN TIME</Text>
+              <MaterialIcons name="tune" size={13} color="rgba(255,255,255,0.65)" />
+            </View>
             <ScreenTimeCounter
               targetMinutes={totalScreenMinutes}
               delay={120}
@@ -1663,7 +1839,7 @@ export default function HomeScreen() {
                 </Text>
               </View>
             </View>
-          </View>
+          </TouchableOpacity>
 
           {/* DoomScore (Clickable to set Target DoomScore) */}
           <TouchableOpacity

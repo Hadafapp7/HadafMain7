@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { AppUsageEntry, FocusSession, Goal } from "@workspace/api-client-react";
 import { useCallback, useEffect, useState } from "react";
+import { setNativeScreenTimeTarget } from "../modules/hadaf-native/src";
 
 export const DEFAULT_TARGET_MIN = 180;
 const TARGET_KEY = "hadaf_daily_target_min";
@@ -623,21 +624,35 @@ export function computePeriodInsights(
   };
 }
 
+const targetListeners = new Set<(val: number) => void>();
+let cachedTargetMin = DEFAULT_TARGET_MIN;
+
 export function useTargetMinutes(): [number, (v: number) => void] {
-  const [target, setTarget] = useState(DEFAULT_TARGET_MIN);
+  const [target, setTarget] = useState(cachedTargetMin);
 
   useEffect(() => {
+    targetListeners.add(setTarget);
     AsyncStorage.getItem(TARGET_KEY)
       .then((v) => {
         const n = v ? parseInt(v, 10) : NaN;
-        if (!Number.isNaN(n)) setTarget(Math.min(MAX_TARGET, Math.max(MIN_TARGET, n)));
+        if (!Number.isNaN(n)) {
+          const clamped = Math.min(MAX_TARGET, Math.max(MIN_TARGET, n));
+          cachedTargetMin = clamped;
+          setTarget(clamped);
+          setNativeScreenTimeTarget(clamped);
+        }
       })
       .catch(() => {});
+    return () => {
+      targetListeners.delete(setTarget);
+    };
   }, []);
 
   const update = useCallback((v: number) => {
     const clamped = Math.min(MAX_TARGET, Math.max(MIN_TARGET, v));
-    setTarget(clamped);
+    cachedTargetMin = clamped;
+    targetListeners.forEach((fn) => fn(clamped));
+    setNativeScreenTimeTarget(clamped);
     AsyncStorage.setItem(TARGET_KEY, String(clamped)).catch(() => {});
   }, []);
 
