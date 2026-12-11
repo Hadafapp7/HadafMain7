@@ -1188,6 +1188,7 @@ export default function HomeScreen() {
   }, []);
 
   const [liveNativeDoom, setLiveNativeDoom] = useState<number | null>(null);
+  const activeDayRef = React.useRef<string>(localDayKey(new Date()));
 
   useEffect(() => {
     AsyncStorage.getItem(DOOM_TARGET_STORAGE_KEY)
@@ -1203,6 +1204,15 @@ export default function HomeScreen() {
       .catch(() => {});
 
     const refreshLiveDoom = () => {
+      // Midnight / new-day rollover check: immediately reset DoomScore & refresh fresh daily stats!
+      const nowDay = localDayKey(new Date());
+      if (nowDay !== activeDayRef.current) {
+        activeDayRef.current = nowDay;
+        setLiveNativeDoom(0);
+        memoryMostUsedCache = [];
+        setDeviceUsage([]);
+        checkAndLoadStatsRef.current();
+      }
       const live = getLiveDoomScore();
       if (live) setLiveNativeDoom(live.score);
     };
@@ -1225,14 +1235,21 @@ export default function HomeScreen() {
   const [deviceUsage, setDeviceUsage] = useState<MergedAppUsage[]>(memoryMostUsedCache);
 
   useEffect(() => {
+    const todayKey = localDayKey(new Date());
     AsyncStorage.getItem(MOST_USED_CACHE_KEY).then((raw) => {
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const cleaned = parsed
-              .filter((x) => !isCallOrSystemNoise(x?.appName, x?.packageName))
-              .map((x) => ({
+          // Only hydrate daily cache if it belongs to TODAY so yesterday's usage never leaks into a new day's DoomScore
+          const list = Array.isArray(parsed)
+            ? null
+            : parsed?.day === todayKey && Array.isArray(parsed?.items)
+              ? parsed.items
+              : null;
+          if (list && list.length > 0) {
+            const cleaned = list
+              .filter((x: any) => !isCallOrSystemNoise(x?.appName, x?.packageName))
+              .map((x: any) => ({
                 ...x,
                 category: normalizeAppCategory(x?.appName, x?.category, x?.packageName),
               }));
@@ -1414,7 +1431,10 @@ export default function HomeScreen() {
         setDeviceUsage(combined);
         memoryMostUsedCache = combined;
         setLoadingStats(false);
-        AsyncStorage.setItem(MOST_USED_CACHE_KEY, JSON.stringify(combined)).catch(() => {});
+        AsyncStorage.setItem(
+          MOST_USED_CACHE_KEY,
+          JSON.stringify({ day: localDayKey(new Date()), items: combined })
+        ).catch(() => {});
 
         // Non-blocking background sync to backend database so UI / pull-to-refresh never waits or freezes!
         const activeTodayApps = combined.filter((a) => a.dailyMinutes > 0).slice(0, 8);

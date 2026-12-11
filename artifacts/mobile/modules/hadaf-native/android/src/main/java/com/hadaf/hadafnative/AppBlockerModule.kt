@@ -703,6 +703,7 @@ class AppBlockerModule : Module() {
       if (ctx == null) {
         mapOf("score" to 0, "target" to 60, "doomStrikes" to 0, "forfeitStrikes" to 0)
       } else {
+        ensureFreshDay(ctx)
         val p = prefs(ctx)
         val score = kotlin.math.round(p.getFloat(KEY_DOOM_SCORE, 0f)).toInt().coerceIn(0, 100)
         val target = p.getInt(KEY_DOOM_TARGET, 60).coerceIn(10, 90)
@@ -728,6 +729,7 @@ class AppBlockerModule : Module() {
     Function("syncInitialDoomScore") { score: Int ->
       val ctx = appContext.reactContext
       if (ctx != null) {
+        ensureFreshDay(ctx)
         val p = prefs(ctx)
         val current = p.getFloat(KEY_DOOM_SCORE, 0f)
         val clamped = score.coerceIn(0, 100).toFloat()
@@ -837,5 +839,31 @@ class AppBlockerModule : Module() {
         true
       }
     }
+  }
+
+  private fun todayDateStr(): String {
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+  }
+
+  /**
+   * Guarantees DoomScore, daily screen time, and daily strikes reset to 0 as soon as a new
+   * calendar day begins — even if HadafAccessibilityService was paused or the phone was off overnight.
+   */
+  private fun ensureFreshDay(ctx: Context): Boolean {
+    val p = prefs(ctx)
+    val today = todayDateStr()
+    val savedDay = p.getString(KEY_DOOM_DAY, null)
+    if (savedDay != today) {
+      p.edit()
+        .putString(KEY_DOOM_DAY, today)
+        .putFloat(KEY_DOOM_SCORE, 0f)
+        .putInt(KEY_DOOM_STRIKES, 0)
+        .putInt(KEY_FORFEIT_STRIKES, 0)
+        .putFloat(KEY_DAILY_SCREENTIME_MINS, 0f)
+        .commit()
+      HadafAccessibilityService.instance?.resetForNewDayNow()
+      return true
+    }
+    return false
   }
 }

@@ -702,17 +702,22 @@ class HadafAccessibilityService : AccessibilityService() {
     return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
   }
 
+  fun resetForNewDayNow() {
+    doomScoreFloat = 0f
+    dailyScreenTimeFloat = 0f
+    warningActive = false
+    warningDeadlineMs = 0L
+  }
+
   private fun resetIfNewDay() {
     val today = todayStr()
     val savedDay = prefs.getString(AppBlockerModule.KEY_DOOM_DAY, null)
     if (savedDay != today) {
-      doomScoreFloat = 0f
-      warningActive = false
-      warningDeadlineMs = 0L
-      dailyScreenTimeFloat = 0f
+      resetForNewDayNow()
       prefs.edit()
         .putString(AppBlockerModule.KEY_DOOM_DAY, today)
         .putInt(AppBlockerModule.KEY_DOOM_STRIKES, 0)
+        .putInt(AppBlockerModule.KEY_FORFEIT_STRIKES, 0)
         .putFloat(AppBlockerModule.KEY_DOOM_SCORE, 0f)
         .putFloat(AppBlockerModule.KEY_DAILY_SCREENTIME_MINS, 0f)
         .apply()
