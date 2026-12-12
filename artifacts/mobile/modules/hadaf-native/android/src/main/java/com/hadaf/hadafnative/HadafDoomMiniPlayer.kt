@@ -1,5 +1,6 @@
 package com.hadaf.hadafnative
 
+import android.accessibilityservice.AccessibilityService
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
@@ -79,7 +80,9 @@ class HadafDoomMiniPlayer(
       pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
       pendingHideRunnable = null
 
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+      // TYPE_ACCESSIBILITY_OVERLAY works automatically from AccessibilityService without needing canDrawOverlays!
+      val isA11yService = context is AccessibilityService
+      if (!isA11yService && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
         return@post
       }
 
@@ -251,11 +254,15 @@ class HadafDoomMiniPlayer(
     val pillW = (138 * dp).toInt()
     val pillH = (48 * dp).toInt()
 
-    val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-    } else {
-      @Suppress("DEPRECATION")
-      WindowManager.LayoutParams.TYPE_PHONE
+    val overlayType = when {
+      context is AccessibilityService && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 ->
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      else -> {
+        @Suppress("DEPRECATION")
+        WindowManager.LayoutParams.TYPE_PHONE
+      }
     }
 
     val params = WindowManager.LayoutParams(

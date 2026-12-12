@@ -7,6 +7,7 @@ import {
   appUsageEntriesTable,
 } from "@workspace/db";
 import { generateWithBedrock, isBedrockConfigured } from "./bedrock";
+import { decryptUserPii } from "./pii";
 import { ensureSchema } from "./schema-sync";
 
 export type GuiltTrigger =
@@ -177,7 +178,7 @@ async function loadAll(
   const today = localDate(nowMs, tz);
   const weekAgo = new Date(nowMs - 7 * DAY);
 
-  const [[user], goals, sessions, usage] = await Promise.all([
+  const [[rawUser], goals, sessions, usage] = await Promise.all([
     db.select().from(usersTable).where(eq(usersTable.id, userId)),
     db.select().from(goalsTable).where(eq(goalsTable.userId, userId)),
     db
@@ -200,6 +201,7 @@ async function loadAll(
         ),
       ),
   ]);
+  const user = rawUser ? await decryptUserPii(rawUser) : undefined;
 
   // Goals ------------------------------------------------------
   const missedGoals: Loaded["missedGoals"] = [];
@@ -306,9 +308,14 @@ async function loadAll(
     ? Math.floor((nowMs - prevLastActive.getTime()) / DAY)
     : 0;
 
+  const safeName =
+    user?.name && !String(user.name).startsWith("pgenc:")
+      ? String(user.name).trim()
+      : null;
+
   return {
     facts: {
-      name: user?.name ?? null,
+      name: safeName,
       streak: user?.currentStreak ?? 0,
       bestStreak: user?.bestStreak ?? 0,
       topApps,

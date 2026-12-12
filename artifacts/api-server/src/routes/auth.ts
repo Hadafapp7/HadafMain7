@@ -331,8 +331,10 @@ router.post("/auth/phone-otp/request", async (req, res) => {
     return;
   }
 
-  // 1. Try Twilio Verify first (branded "Hadaf" app OTP, zero phone rental, global + India DLT)
-  const sentViaVerify = await sendTwilioVerifyOtp(`+${digits}`);
+  // 1. Use Twilio Verify ONLY when explicitly enabled (ENABLE_TWILIO_VERIFY=true);
+  //    otherwise use the built-in fresh 6-digit OTP + native Hadaf OTP notification flow.
+  const useTwilioVerify = process.env.ENABLE_TWILIO_VERIFY === "true";
+  const sentViaVerify = useTwilioVerify ? await sendTwilioVerifyOtp(`+${digits}`) : false;
   let smsDelivered = sentViaVerify;
   let code = "";
 

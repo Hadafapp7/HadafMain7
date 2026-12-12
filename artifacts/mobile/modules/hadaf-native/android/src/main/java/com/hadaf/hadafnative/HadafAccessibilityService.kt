@@ -230,10 +230,11 @@ class HadafAccessibilityService : AccessibilityService() {
     val pkg = event.packageName?.toString() ?: return
 
     // CRITICAL: Ignore events emitted by our own floating mini-player overlay!
-    // Only treat Hadaf as the active app when rootInActiveWindow confirms Hadaf's Activity is actually in front.
+    // Only hide the mini-player when Hadaf's real MainActivity window enters the foreground.
     if (pkg == packageName) {
-      val rootPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
-      if (rootPkg == packageName) {
+      val cls = event.className?.toString() ?: ""
+      if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+          cls.contains("Activity", ignoreCase = true)) {
         currentForegroundPkg = packageName
         miniPlayer.hide(immediate = true)
       }
@@ -245,8 +246,9 @@ class HadafAccessibilityService : AccessibilityService() {
       return
     }
 
-    // Only update foreground app & mini-player visibility on real window switches (TYPE_WINDOW_STATE_CHANGED)
-    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+    // Track foreground app on window switches, and also catch social apps resuming via content changes
+    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+        (isDoomscrollApp(pkg) && currentForegroundPkg != pkg)) {
       currentForegroundPkg = pkg
     }
 
@@ -292,21 +294,19 @@ class HadafAccessibilityService : AccessibilityService() {
       return
     }
 
-    // 4) Point 8: Ultra-responsive Mini-Player show/hide on real window switches
-    if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-      if (isDoomscrollApp(pkg)) {
-        val warnLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
-        miniPlayer.showOrUpdate(
-          doomScoreFloat.roundToInt(),
-          doomTarget,
-          dailyScreenTimeFloat.roundToInt(),
-          dailyScreenTimeTarget,
-          warnLeft
-        )
-      } else {
-        // Immediate hide on Home launcher or non-doomscroll app -> zero delay!
-        miniPlayer.hide(immediate = isLauncherPkg(pkg))
-      }
+    // 4) Point 8: Ultra-responsive Mini-Player show/hide on window switches or social app content resume
+    if (isDoomscrollApp(pkg)) {
+      val warnLeft = if (warningActive) max(0, ((warningDeadlineMs - now + 500L) / 1000L).toInt()) else 0
+      miniPlayer.showOrUpdate(
+        doomScoreFloat.roundToInt(),
+        doomTarget,
+        dailyScreenTimeFloat.roundToInt(),
+        dailyScreenTimeTarget,
+        warnLeft
+      )
+    } else if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+      // Immediate hide on Home launcher or non-doomscroll app -> zero delay!
+      miniPlayer.hide(immediate = isLauncherPkg(pkg))
     }
   }
 
@@ -351,9 +351,11 @@ class HadafAccessibilityService : AccessibilityService() {
     val screenOn = pm.isInteractive
 
     // Refresh foreground package from rootInActiveWindow if available & non-transient
+    // IMPORTANT: Ignore our own packageName here because TYPE_ACCESSIBILITY_OVERLAY can make
+    // rootInActiveWindow report Hadaf's package even while Instagram/YouTube is in front!
     if (screenOn) {
       val rootPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
-      if (!rootPkg.isNullOrEmpty() && !isTransientSystemPkg(rootPkg)) {
+      if (!rootPkg.isNullOrEmpty() && rootPkg != packageName && !isTransientSystemPkg(rootPkg)) {
         currentForegroundPkg = rootPkg
       }
     }
