@@ -16,7 +16,9 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
+import LockedOverlay from "@/components/LockedOverlay";
 import OfflineCenterBanner from "@/components/OfflineCenterBanner";
+import { useSubscription } from "@/hooks/useSubscription";
 
 const isWeb = Platform.OS === "web";
 const MAX_LEVEL = 100;
@@ -96,6 +98,7 @@ function getFallbackWeeklyMilestones(level: number, rawMilestones: any[]) {
 export default function AchievementsScreen() {
   const insets = useSafeAreaInsets();
   const topPad = isWeb ? 0 : insets.top;
+  const sub = useSubscription();
   const [refreshing, setRefreshing] = React.useState(false);
 
   const { data, isLoading, refetch } = useQuery({
@@ -343,6 +346,14 @@ export default function AchievementsScreen() {
       </ScrollView>
 
       <OfflineCenterBanner />
+
+      {sub.isLimited && (
+        <LockedOverlay
+          title="Achievements are Pro-only"
+          subtitle="Your free trial has ended. Upgrade to Hadaf Pro to track XP, ranks, streaks, and milestones."
+          topOffset={topPad + 56}
+        />
+      )}
     </View>
   );
 }

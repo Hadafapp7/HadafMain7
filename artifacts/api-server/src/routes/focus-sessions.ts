@@ -44,29 +44,34 @@ router.post("/focus-sessions", requireAuth, async (req, res): Promise<void> => {
 
     const planInfo = await getUserPlan(req.userId!);
     if (planInfo.plan === "limited") {
-      const maxMin = planInfo.limits.maxFocusMinutes ?? 5;
-      if (parsed.data.plannedDurationMinutes > maxMin) {
+      // Focus Session stays unlocked after the free trial unless explicit numeric caps are configured.
+      if (
+        typeof planInfo.limits.maxFocusMinutes === "number" &&
+        parsed.data.plannedDurationMinutes > planInfo.limits.maxFocusMinutes
+      ) {
         res.status(402).json({
-          error: `Free plan focus sessions are limited to ${maxMin} minutes. Upgrade to Hadaf Pro for longer sessions.`,
+          error: `Free plan focus sessions are limited to ${planInfo.limits.maxFocusMinutes} minutes. Upgrade to Hadaf Pro for longer sessions.`,
           code: "SUBSCRIPTION_REQUIRED",
         });
         return;
       }
-      const recent = await db
-        .select({ id: focusSessionsTable.id })
-        .from(focusSessionsTable)
-        .where(
-          and(
-            eq(focusSessionsTable.userId, req.userId!),
-            gte(focusSessionsTable.startedAt, new Date(Date.now() - 24 * 60 * 60 * 1000)),
-          ),
-        );
-      if (recent.length >= (planInfo.limits.maxFocusSessionsPerDay ?? 1)) {
-        res.status(402).json({
-          error: "You've used today's free focus session. Upgrade to Hadaf Pro for unlimited sessions.",
-          code: "SUBSCRIPTION_REQUIRED",
-        });
-        return;
+      if (typeof planInfo.limits.maxFocusSessionsPerDay === "number") {
+        const recent = await db
+          .select({ id: focusSessionsTable.id })
+          .from(focusSessionsTable)
+          .where(
+            and(
+              eq(focusSessionsTable.userId, req.userId!),
+              gte(focusSessionsTable.startedAt, new Date(Date.now() - 24 * 60 * 60 * 1000)),
+            ),
+          );
+        if (recent.length >= planInfo.limits.maxFocusSessionsPerDay) {
+          res.status(402).json({
+            error: "You've used today's free focus session. Upgrade to Hadaf Pro for unlimited sessions.",
+            code: "SUBSCRIPTION_REQUIRED",
+          });
+          return;
+        }
       }
     }
 

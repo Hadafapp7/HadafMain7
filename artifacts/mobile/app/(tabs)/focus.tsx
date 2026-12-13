@@ -934,10 +934,8 @@ export default function FocusScreen() {
   const endFocusSession   = useEndFocusSession();
   const sub = useSubscription();
   const dialog = useDialog();
-  // Limited plan (after the 15-day trial): a single 5-minute session per day.
-  const durationOptions = sub.isLimited
-    ? [{ minutes: sub.maxFocusMinutes ?? 5, label: "Free" }]
-    : DURATION_OPTIONS;
+  // Focus Session remains fully unlocked even after the 15-day free trial ends.
+  const durationOptions = DURATION_OPTIONS;
 
   const weeklyStats = getWeeklyStats(allSessions);
   const invalidateSessions = useCallback(
@@ -946,12 +944,6 @@ export default function FocusScreen() {
   );
 
   const [duration,    setDuration]    = useState(30);
-  useEffect(() => {
-    if (sub.isLimited && sub.maxFocusMinutes && duration !== sub.maxFocusMinutes) {
-      setDuration(sub.maxFocusMinutes);
-      setShowCustom(false);
-    }
-  }, [sub.isLimited, sub.maxFocusMinutes, duration]);
   const [intention,   setIntention]   = useState("");
   const [focusedInput, setFocusedInput] = useState<"intention" | "custom" | null>(null);
   const [blockedApps, setBlockedApps] = useState<string[]>([]);
@@ -2060,13 +2052,6 @@ export default function FocusScreen() {
                   style={[styles.customRow, { backgroundColor: colors.card }]}
                   onPress={() => {
                     Haptics.selectionAsync();
-                    if (sub.isLimited) {
-                      dialog.alert("Pro feature", "Custom durations are available with Hadaf Pro.", [
-                        { text: "Not now", style: "cancel" },
-                        { text: "See Pro", onPress: () => router.push("/subscription" as any) },
-                      ]);
-                      return;
-                    }
                     setShowCustom(true);
                   }}
                   activeOpacity={0.8}

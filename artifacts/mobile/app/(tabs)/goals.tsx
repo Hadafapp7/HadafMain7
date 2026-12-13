@@ -65,6 +65,7 @@ import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
 import ForfeitModal from "@/components/ForfeitModal";
 import KeyboardFloatingPreview from "@/components/KeyboardFloatingPreview";
+import LockedOverlay from "@/components/LockedOverlay";
 import PermissionBottomSheet, {
   readCurrentPermissions,
   type PermissionKey,
@@ -2146,7 +2147,7 @@ export default function GoalsScreen() {
       </Animated.ScrollView>
 
       {/* FAB */}
-      {!activeGoalSession && (
+      {!activeGoalSession && !sub.isLimited && (
         <Animated.View style={[styles.floatingBtn, { bottom: tabBarH + 16, right: FAB_RIGHT }, fabContainerStyle]}>
           <TouchableOpacity
             style={[styles.addGoalBtn, { backgroundColor: colors.primary }]}
@@ -2291,6 +2292,15 @@ export default function GoalsScreen() {
           setGoalPermSheetVisible(false);
         }}
       />
+
+      {/* Full-Screen Pro Lock when Free Trial has ended */}
+      {sub.isLimited && (
+        <LockedOverlay
+          title="Goals are Pro-only"
+          subtitle="Your free trial has ended. Upgrade to Hadaf Pro to create, view, and run Goal Sessions."
+          bottomOffset={tabBarH}
+        />
+      )}
     </View>
   );
 }

@@ -21,6 +21,8 @@ import {
   UserSettingsUpdateAppearance,
   type UserSettingsAppearance,
 } from "@workspace/api-client-react";
+import LockedOverlay from "@/components/LockedOverlay";
+import { useSubscription } from "@/hooks/useSubscription";
 
 const isWeb = Platform.OS === "web";
 
@@ -33,6 +35,7 @@ const APPEARANCE_OPTIONS: { value: UserSettingsAppearance; label: string; icon: 
 export default function AppearanceScreen() {
   const insets = useSafeAreaInsets();
   const topPad = isWeb ? 0 : insets.top;
+  const sub = useSubscription();
 
   const { data: settings, isLoading } = useGetUserSettings();
   const updateSettings = useUpdateUserSettings();
@@ -83,6 +86,14 @@ export default function AppearanceScreen() {
           </Animated.View>
         )}
       </ScrollView>
+
+      {sub.isLimited && (
+        <LockedOverlay
+          title="Appearance is Pro-only"
+          subtitle="Your free trial has ended. Upgrade to Hadaf Pro to customize themes and appearance."
+          topOffset={topPad + 56}
+        />
+      )}
     </View>
   );
 }

@@ -15,8 +15,6 @@ import { Linking } from "react-native";
 import { useDialog } from "@/components/AppDialog";
 import {
   ActivityIndicator,
-  AppState,
-  PermissionsAndroid,
   Platform,
   ScrollView,
   StyleSheet,
@@ -28,7 +26,9 @@ import {
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useGetUserSettings, useUpdateUserSettings, type UserSettings } from "@workspace/api-client-react";
+import { useGetUserSettings, useUpdateUserSettings } from "@workspace/api-client-react";
+import LockedOverlay from "@/components/LockedOverlay";
+import { useSubscription } from "@/hooks/useSubscription";
 
 const isWeb = Platform.OS === "web";
 
@@ -68,6 +68,7 @@ function ToggleRow({
 export default function NotificationsSettingsScreen() {
   const insets = useSafeAreaInsets();
   const dialog = useDialog();
+  const sub = useSubscription();
   const topPad = isWeb ? 0 : insets.top;
 
   const { data: settings, isLoading } = useGetUserSettings();
@@ -102,7 +103,7 @@ export default function NotificationsSettingsScreen() {
         "Please enable notifications in your system settings to receive focus alerts and daily reminders.",
         [
           { text: "Cancel", style: "cancel" },
-          { text: "Open Settings", onPress: () => Linking.openSettings() }
+          { text: "Open Settings", onPress: () => Linking.openSettings() },
         ]
       );
     } else {
@@ -153,6 +154,14 @@ export default function NotificationsSettingsScreen() {
           </>
         )}
       </ScrollView>
+
+      {sub.isLimited && (
+        <LockedOverlay
+          title="Notifications are Pro-only"
+          subtitle="Your free trial has ended. Upgrade to Hadaf Pro to customize smart alerts and reminders."
+          topOffset={topPad + 56}
+        />
+      )}
     </View>
   );
 }

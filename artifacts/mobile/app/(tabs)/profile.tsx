@@ -51,12 +51,16 @@ type PrefRow =
   | { icon: React.ComponentProps<typeof MaterialIcons>["name"]; label: string; badge?: string; badgeType?: "pro" | "trial" | "limited"; danger?: false; right?: "chevron" | "light"; route?: string; onPress?: () => void }
   | { icon: React.ComponentProps<typeof MaterialIcons>["name"]; label: string; danger: true;  right?: never; route?: never; onPress: () => void };
 
-function usePrefs(onSignOut: () => void, planBadge?: { badge: string; type: "pro" | "trial" | "limited" }): PrefRow[] {
+function usePrefs(
+  onSignOut: () => void,
+  planBadge?: { badge: string; type: "pro" | "trial" | "limited" },
+  isLimited = false,
+): PrefRow[] {
   return [
     { icon: "account-circle",   label: "Account",           right: "chevron", route: "/account-settings" },
     { icon: "credit-card",      label: "Subscription",      badge: planBadge?.badge, badgeType: planBadge?.type, right: "chevron", route: "/subscription" },
-    { icon: "emoji-events",     label: "Achievements",      right: "chevron", route: "/achievements" },
-    { icon: "notifications",    label: "Notifications",     right: "chevron", route: "/notifications-settings" },
+    { icon: "emoji-events",     label: "Achievements",      badge: isLimited ? "PRO" : undefined, badgeType: isLimited ? "pro" : undefined, right: "chevron", route: isLimited ? "/subscription" : "/achievements" },
+    { icon: "notifications",    label: "Notifications",     badge: isLimited ? "PRO" : undefined, badgeType: isLimited ? "pro" : undefined, right: "chevron", route: isLimited ? "/subscription" : "/notifications-settings" },
     { icon: "lock",             label: "Privacy & Security",right: "chevron", route: "/privacy-security" },
     { icon: "help",             label: "Help",              right: "chevron", route: "/help" },
 
@@ -281,7 +285,7 @@ export default function ProfileScreen() {
     : sub.isTrial
       ? { badge: `${sub.trialDaysLeft}D TRIAL`, type: "trial" }
       : { badge: "FREE", type: "limited" };
-  const prefs = usePrefs(handleSignOut, planBadge);
+  const prefs = usePrefs(handleSignOut, planBadge, sub.isLimited);
 
   // Merge server goals + local goals so GOALS DONE reflects database & any just-completed goal
   const mergedGoals = React.useMemo(() => {
@@ -370,8 +374,41 @@ export default function ProfileScreen() {
           <Text style={styles.profileName}>{displayName}</Text>
         </Animated.View>
 
-        {/* ── Stats Row ── */}
-        {refreshing ? (
+        {/* ── Stats Row (Pro-only after free trial ends) ── */}
+        {sub.isLimited ? (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              router.push("/subscription" as any);
+            }}
+            style={{
+              backgroundColor: "#FFFFFF",
+              borderRadius: 20,
+              padding: 16,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              borderWidth: 1,
+              borderColor: "rgba(0,0,0,0.06)",
+            }}
+          >
+            <View style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: "#F4F4F5", alignItems: "center", justifyContent: "center" }}>
+              <MaterialIcons name="lock" size={20} color="#0B0D14" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14.5, fontFamily: "Inter_700Bold", color: "#0B0D14" }}>
+                Full stats &amp; achievements locked
+              </Text>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_400Regular", color: "#71717A", marginTop: 2 }}>
+                Free trial ended · Upgrade to Hadaf Pro to unlock
+              </Text>
+            </View>
+            <View style={{ backgroundColor: "#FFFFFF", borderWidth: 1.2, borderColor: "#18181B", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 5 }}>
+              <Text style={{ fontSize: 11.5, fontFamily: "Inter_700Bold", color: "#0B0D14" }}>PRO</Text>
+            </View>
+          </TouchableOpacity>
+        ) : refreshing ? (
           <CardSkeleton rows={3} />
         ) : (
         <Animated.View

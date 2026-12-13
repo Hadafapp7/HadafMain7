@@ -44,6 +44,7 @@ import WeeklyPenaltySuggestionModal, {
   type WeeklySuggestedApp,
 } from "@/components/WeeklyPenaltySuggestionModal";
 import { useColors } from "@/hooks/useColors";
+import { useSubscription } from "@/hooks/useSubscription";
 import { checkAndNotifyTargetAlerts } from "@/lib/targetAlerts";
 import {
   computeDoomScoreFromApps,
@@ -1243,6 +1244,7 @@ const MOST_USED_CACHE_KEY = "hadaf_most_used_apps_v4";
 
 export default function HomeScreen() {
   const colors = useColors();
+  const sub = useSubscription();
   const insets = useSafeAreaInsets();
   const topPad = isWeb ? 24 : insets.top;
   const [showCal,   setShowCal]   = useState(false);
@@ -2100,6 +2102,44 @@ export default function HomeScreen() {
         }
       >
 
+        {/* ── Free Trial Ended Notice (only Home & Focus remain unlocked) ── */}
+        {sub.isLimited && (
+          <TouchableOpacity
+            activeOpacity={0.86}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              router.push("/subscription" as any);
+            }}
+            style={{
+              backgroundColor: "#FFFFFF",
+              borderRadius: 20,
+              padding: 14,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              borderWidth: 1,
+              borderColor: "rgba(0,0,0,0.06)",
+            }}
+          >
+            <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: "#F4F4F5", alignItems: "center", justifyContent: "center" }}>
+              <MaterialIcons name="lock" size={19} color="#0B0D14" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, fontFamily: "Inter_700Bold", color: "#0B0D14" }}>
+                Free trial ended
+              </Text>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_400Regular", color: "#71717A", marginTop: 1 }}>
+                Home &amp; Focus stay unlocked · Upgrade for Pro
+              </Text>
+            </View>
+            <View style={{ backgroundColor: "#0B0D14", borderRadius: 10, paddingHorizontal: 11, paddingVertical: 6 }}>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_600SemiBold", color: "#FFFFFF" }}>
+                Upgrade
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
+
         {/* ── AI Coach Reality Check & Motivation Widget (auto-refreshes every 1m, not on manual swipe) ── */}
         <AiCoachWidget firstName={firstName} />
 
@@ -2118,6 +2158,10 @@ export default function HomeScreen() {
             activeOpacity={0.85}
             onPress={() => {
               Haptics.selectionAsync();
+              if (sub.isLimited) {
+                router.push("/subscription" as any);
+                return;
+              }
               setShowScreenTargetModal(true);
             }}
           >
@@ -2157,6 +2201,10 @@ export default function HomeScreen() {
             activeOpacity={0.85}
             onPress={() => {
               Haptics.selectionAsync();
+              if (sub.isLimited) {
+                router.push("/subscription" as any);
+                return;
+              }
               setShowDoomTargetModal(true);
             }}
           >
@@ -2279,6 +2327,10 @@ export default function HomeScreen() {
             badgeBg="#0284C7"
             onPress={() => {
               Haptics.selectionAsync();
+              if (sub.isLimited) {
+                router.push("/subscription" as any);
+                return;
+              }
               setShowGoals(true);
             }}
           />
@@ -2294,6 +2346,10 @@ export default function HomeScreen() {
             onPress={() => {
               if (isMoodLoggedToday) return;
               Haptics.selectionAsync();
+              if (sub.isLimited) {
+                router.push("/subscription" as any);
+                return;
+              }
               setShowMoodModal(true);
             }}
           />
@@ -2307,7 +2363,7 @@ export default function HomeScreen() {
             badgeBg="#d84315"
             onPress={() => {
               Haptics.selectionAsync();
-              router.push("/achievements" as any);
+              router.push((sub.isLimited ? "/subscription" : "/achievements") as any);
             }}
           />
         </Animated.View>

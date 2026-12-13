@@ -103,6 +103,15 @@ router.patch("/goals/:id", requireAuth, async (req, res): Promise<void> => {
       return;
     }
 
+    const planInfo = await getUserPlan(req.userId!);
+    if (planInfo.plan === "limited") {
+      res.status(402).json({
+        error: "Your free trial has ended. Upgrade to Hadaf Pro to manage goals.",
+        code: "SUBSCRIPTION_REQUIRED",
+      });
+      return;
+    }
+
     const changes: Record<string, unknown> = { ...parsed.data, updatedAt: new Date() };
     // Only touch these when the caller actually sent them (a normal edit must not wipe a stored reason).
     if (typeof body.forfeitReason === "string") changes.forfeitReason = body.forfeitReason;
