@@ -26,6 +26,7 @@ import { SubscriptionProvider } from "@/hooks/useSubscription";
 import { AppDialogProvider } from "@/components/AppDialog";
 import { OnboardingProvider, useOnboarding } from "@/lib/onboarding";
 import { getNativePenaltyStatus, isNativeGoalSessionActive, isNativeSessionActive } from "../modules/hadaf-native/src";
+import { signupWizardState } from "@/lib/signupWizardState";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -79,6 +80,13 @@ function RootLayoutNav() {
   const { done: onboardingDone } = useOnboarding();
   const pathname = usePathname();
   const [cachedProfileOk, setCachedProfileOk] = React.useState<boolean | null>(null);
+  const [wizardActive, setWizardActive] = React.useState<boolean>(() =>
+    signupWizardState.isActive()
+  );
+
+  useEffect(() => {
+    return signupWizardState.subscribe(setWizardActive);
+  }, []);
 
   useEffect(() => {
     AsyncStorage.getItem("@hadaf/profile_complete_v1")
@@ -107,12 +115,13 @@ function RootLayoutNav() {
     }
   }, [me, meLoading, meError, serverProfileComplete]);
 
-  // Trust authoritative server profile once loaded; fall back to cache only while loading or offline.
-  const profileComplete = Boolean(
+  // Trust authoritative server profile once loaded; keep user in /complete-profile while the multi-step signup wizard is active!
+  const rawProfileComplete = Boolean(
     !meLoading && !meError && me
       ? serverProfileComplete
       : (cachedProfileOk || meError || serverProfileComplete)
   );
+  const profileComplete = wizardActive ? false : rawProfileComplete;
   const stillBlockingOnMe = Boolean(isSignedIn && meLoading && cachedProfileOk !== true);
 
   useEffect(() => {

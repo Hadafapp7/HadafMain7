@@ -71,6 +71,7 @@ class AppBlockerModule : Module() {
     const val KEY_SCREENTIME_WARNED_DAY = "screenTimeWarnedDayStr"
     const val KEY_CUSTOM_PENALTY_PACKAGES = "customPenaltyPackages"
     const val KEY_LAST_GOAL_COMPLETE_NOTIF_MS = "lastGoalCompleteNotifMs"
+    const val KEY_LAST_FOCUS_COMPLETE_NOTIF_MS = "lastFocusCompleteNotifMs"
     // JSON array of upcoming blocking windows, e.g. [{"start":1700000000000,"end":1700003600000,"pkgs":["com.instagram.android"]}]
     // Written by JS (goal schedules) and enforced by HadafAccessibilityService even if the app process is dead.
     const val KEY_SCHEDULED   = "scheduledBlocks"
@@ -535,15 +536,15 @@ class AppBlockerModule : Module() {
       if (ctx != null) {
         val now = System.currentTimeMillis()
         val isGoalAlert = title.contains("goal", ignoreCase = true)
-        if (isGoalAlert) {
-          val lastGoalMs = prefs(ctx).getLong(KEY_LAST_GOAL_COMPLETE_NOTIF_MS, 0L)
-          // Deduplicate: never fire twice if HadafAccessibilityService just notified Goal completion!
-          if (now - lastGoalMs < 15_000L) {
-            return@Function Unit
-          }
-          prefs(ctx).edit().putLong(KEY_LAST_GOAL_COMPLETE_NOTIF_MS, now).apply()
-          HadafAccessibilityService.vibrateTriple(ctx)
+        val dedupKey = if (isGoalAlert) KEY_LAST_GOAL_COMPLETE_NOTIF_MS else KEY_LAST_FOCUS_COMPLETE_NOTIF_MS
+        val lastMs = prefs(ctx).getLong(dedupKey, 0L)
+        // Deduplicate: strictly ONE completion notification (never double-fire with HadafAccessibilityService!)
+        if (now - lastMs < 15_000L) {
+          return@Function Unit
         }
+        prefs(ctx).edit().putLong(dedupKey, now).apply()
+        // Vibrate strictly 3 times on completion
+        HadafAccessibilityService.vibrateTriple(ctx)
         try {
           activeAlarmRingtone?.stop()
         } catch (_: Exception) {}
@@ -574,10 +575,10 @@ class AppBlockerModule : Module() {
           }
         } catch (_: Exception) {}
 
-        // Also post a high-priority alarm notification with the default alarm sound
+        // Post ONE high-priority completion notification (vibration already delivered strictly 3x above)
         try {
           val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-          val alarmChannelId = "hadaf_alarm_channel_v1"
+          val alarmChannelId = "hadaf_alarm_channel_v2"
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
               alarmChannelId,
@@ -585,8 +586,7 @@ class AppBlockerModule : Module() {
               NotificationManager.IMPORTANCE_HIGH
             ).apply {
               description = "Plays default alarm sound when a Focus or Goal session completes"
-              enableVibration(true)
-              vibrationPattern = longArrayOf(0, 600, 200, 600, 200, 800)
+              enableVibration(false)
               val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -617,7 +617,7 @@ class AppBlockerModule : Module() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setSound(alarmUri)
-            .setVibrate(longArrayOf(0, 600, 200, 600, 200, 800))
+            .setVibrate(longArrayOf(0L))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()

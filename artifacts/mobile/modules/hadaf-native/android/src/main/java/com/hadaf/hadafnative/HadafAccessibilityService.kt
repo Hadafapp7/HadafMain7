@@ -680,13 +680,19 @@ class HadafAccessibilityService : AccessibilityService() {
     } catch (_: Exception) {}
 
     if (wasActive) {
-      // Ring completion alarm + notification even if Hadaf was removed from recents!
-      postAlertNotification(
-        notifId = 1001,
-        title = "Focus Session Complete ⏰",
-        body = "Your focus session is over and apps are unlocked! Open Hadaf to log your win."
-      )
-      playAlarmChime()
+      val now = System.currentTimeMillis()
+      val lastFocusMs = prefs.getLong(AppBlockerModule.KEY_LAST_FOCUS_COMPLETE_NOTIF_MS, 0L)
+      if (now - lastFocusMs >= 15_000L) {
+        prefs.edit().putLong(AppBlockerModule.KEY_LAST_FOCUS_COMPLETE_NOTIF_MS, now).apply()
+        vibrateThreeTimes()
+        // Strictly ONE completion notification + 3x vibration (even if Hadaf was removed from recents!)
+        postAlertNotification(
+          notifId = 1001,
+          title = "Focus Session Complete ⏰",
+          body = "Your focus session is over and apps are unlocked! Open Hadaf to log your win."
+        )
+        playAlarmChime()
+      }
     }
   }
 

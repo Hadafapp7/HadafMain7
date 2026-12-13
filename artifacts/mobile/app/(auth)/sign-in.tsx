@@ -23,6 +23,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
 
+import AppLoadingScreen from "@/components/AppLoadingScreen";
 import BrandLogo from "@/components/BrandLogo";
 import KeyboardFloatingPreview, { useKeyboardState } from "@/components/KeyboardFloatingPreview";
 import VerificationSuccessOverlay from "@/components/VerificationSuccessOverlay";
@@ -150,8 +151,9 @@ export default function SignInScreen() {
   const [showBottomPrompt, setShowBottomPrompt] = useState(false);
   const [suggestedPhone, setSuggestedPhone] = useState("+91 98765 43210");
   
-  // Success animation state (Swiggy/Zomato-style green & black confirmation)
+  // Success animation state (OTP verification overlay -> Hadaf infinite loader -> Sign-up / Dashboard)
   const [showSuccessTick, setShowSuccessTick] = useState(false);
+  const [showHadafLoader, setShowHadafLoader] = useState(false);
   const tickScale = useRef(new Animated.Value(0)).current;
   const tickOpacity = useRef(new Animated.Value(0)).current;
   const ringScale = useRef(new Animated.Value(0.6)).current;
@@ -503,8 +505,11 @@ export default function SignInScreen() {
     Vibration.vibrate(200);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    // Let the pure B&W ID & Face Scan animation complete smoothly over the frosted white blur before activating session
+    // 1. Play pure B&W OTP Verification ID & Face Scan overlay (~2.6s)
+    // 2. Transition seamlessly to Hadaf Infinite Loop Loader while activating session & redirecting to Sign-Up / Dashboard
     setTimeout(async () => {
+      setShowSuccessTick(false);
+      setShowHadafLoader(true);
       console.log("[Verification] Successful verification, activating session:", sessionId);
       await AsyncStorage.setItem(USER_COUNTRY_STORAGE_KEY, selectedCountryRef.current.code).catch(() => {});
       await setActive!({ session: sessionId });
@@ -514,7 +519,7 @@ export default function SignInScreen() {
           body: JSON.stringify({ country: selectedCountryRef.current.code }),
         }).catch(() => {});
       }, 600);
-    }, 3100);
+    }, 2600);
   };
 
   const verifyCode = async (codeOverride?: string) => {
@@ -634,9 +639,14 @@ export default function SignInScreen() {
           visible={showSuccessTick}
           badge={isSignUp ? "SIGN UP VERIFIED · HADAF" : "OTP VERIFIED · HADAF"}
           title={isSignUp ? "Account Verified" : "OTP Verification Successful"}
-          subtitle="You're locked in. Opening your focus dashboard..."
-          speed={1.9}
+          subtitle="Preparing your Hadaf experience..."
+          speed={2.1}
         />
+
+        {/* Seamless Hadaf Infinite Loop Loader right after OTP verification while routing */}
+        <Modal visible={showHadafLoader} transparent={false} animationType="fade" statusBarTranslucent>
+          <AppLoadingScreen message="SETTING UP HADAF" />
+        </Modal>
 
         {/* SIM Phone Number Hint Bottom Sheet (Pure B&W Reference Style) */}
         <Modal

@@ -40,6 +40,10 @@ import {
 } from "@/lib/goalAutomation";
 import { syncGuiltNotifications } from "@/lib/guiltNotifications";
 import {
+  pickTop3FromTop5MostUsed,
+  SIGNUP_GOAL_NEEDS_TOP3_KEY,
+} from "@/lib/signupWizardState";
+import {
   getPermissionStatus,
   isNativeAppBlockerSupported,
   isNativeGoalSessionActive,
@@ -1424,6 +1428,46 @@ export default function GoalsScreen() {
 
   // Keep goal notifications (15m reminder + start reminder) & top 3 social app blocker synced
   useGoalAutomation(goals);
+
+  // Safety net: if user added a Daily Goal during Sign-Up and just granted Screen Time access,
+  // immediately attach the top 3 apps from their top 5 most used apps to that first goal!
+  const signupTop3SyncedRef = useRef(false);
+  useEffect(() => {
+    if (signupTop3SyncedRef.current || goals.length === 0) return;
+    void (async () => {
+      try {
+        const pendingId = await AsyncStorage.getItem(SIGNUP_GOAL_NEEDS_TOP3_KEY);
+        if (!pendingId) return;
+        const raw = await AsyncStorage.getItem("hadaf_most_used_apps_v4");
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+        const top3 = pickTop3FromTop5MostUsed(items);
+        if (top3.length === 0) return;
+
+        const target =
+          goals.find((g) => g.id === pendingId) ??
+          goals.find((g) => g.type === "daily" && g.status === "pending" && (!g.blockedApps || g.blockedApps.length === 0));
+        if (!target) return;
+
+        signupTop3SyncedRef.current = true;
+        const nextGoals = goals.map((g) =>
+          g.id === target.id ? { ...g, blockApps: true, blockedApps: top3 } : g
+        );
+        saveLocalGoals(nextGoals);
+        queryClient.setQueryData(getListGoalsQueryKey(), nextGoals);
+        void syncGoalAutomation(nextGoals);
+
+        if (!target.id.startsWith("local-")) {
+          updateGoal.mutate(
+            { id: target.id, data: { blockApps: true, blockedApps: top3 } as any },
+            { onSuccess: () => refetch() }
+          );
+        }
+        await AsyncStorage.removeItem(SIGNUP_GOAL_NEEDS_TOP3_KEY).catch(() => {});
+      } catch {}
+    })();
+  }, [goals]);
 
   const createGoal = useCreateGoal();
   const sub = useSubscription();

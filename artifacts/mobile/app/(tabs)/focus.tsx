@@ -1475,7 +1475,7 @@ export default function FocusScreen() {
           console.warn("[FocusTimer] Native dismiss failed:", e);
         }
 
-        // Play default system alarm sound on session completion
+        // Single deduplicated Focus Session completion notification + strictly 3 vibrations (handled natively on Android)
         try {
           playNativeCompletionAlarm(
             "Focus Session Complete ⏰",
@@ -1485,23 +1485,9 @@ export default function FocusScreen() {
           console.warn("[FocusTimer] playNativeCompletionAlarm failed:", e);
         }
 
-        // Schedule immediate local notification using expo-notifications
-        if (Notifications) {
-          try {
-            Notifications.scheduleNotificationAsync({
-              content: {
-                title: "Focus Session Complete ⏰",
-                body: `Your ${duration}-minute focus session is over. Great job staying focused!`,
-                sound: "default",
-                vibrate: [0, 600, 200, 600, 200, 1000],
-                priority: "max",
-              },
-              trigger: null,
-            }).catch(() => {});
-          } catch {}
+        if (Platform.OS !== "android") {
+          Vibration.vibrate([0, 350, 200, 350, 200, 350]);
         }
-
-        Vibration.vibrate([0, 600, 200, 600, 200, 600, 200, 1000]);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         const currentId = activeSessionIdRef.current;
         setSessionId(null);

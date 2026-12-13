@@ -1,8 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import AiCoachWidget from "@/components/AiCoachWidget";
 import { router, useFocusEffect } from "expo-router";
-import { useQuery } from "@tanstack/react-query";
-import { customFetch } from "@workspace/api-client-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { customFetch, getListGoalsQueryKey } from "@workspace/api-client-react";
 import { MaterialIcons } from "@expo/vector-icons";
 import { BlurView } from "expo-blur";
 import * as Haptics from "expo-haptics";
@@ -46,6 +46,11 @@ import WeeklyPenaltySuggestionModal, {
 import { useColors } from "@/hooks/useColors";
 import { useSubscription } from "@/hooks/useSubscription";
 import { checkAndNotifyTargetAlerts } from "@/lib/targetAlerts";
+import { syncGoalAutomation } from "@/lib/goalAutomation";
+import {
+  pickTop3FromTop5MostUsed,
+  SIGNUP_GOAL_NEEDS_TOP3_KEY,
+} from "@/lib/signupWizardState";
 import {
   computeDoomScoreFromApps,
   isCoreDoomScoreApp,
@@ -1319,6 +1324,7 @@ const MOST_USED_CACHE_KEY = "hadaf_most_used_apps_v4";
 export default function HomeScreen() {
   const colors = useColors();
   const sub = useSubscription();
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const topPad = isWeb ? 24 : insets.top;
   const [showCal,   setShowCal]   = useState(false);
@@ -1918,6 +1924,45 @@ export default function HomeScreen() {
       syncNativeScreenTimeMinutes(totalScreenMinutes);
     }
   }, [totalScreenMinutes]);
+
+  // Auto-attach top 3 apps from the top 5 most used apps to the first Daily Goal created during Sign-Up
+  // as soon as the user grants Screen Time / Usage Access permission!
+  const signupGoalAttachedRef = React.useRef(false);
+  useEffect(() => {
+    if (signupGoalAttachedRef.current) return;
+    if (!nativePermGranted || topApps.length === 0 || goals.length === 0) return;
+
+    const top3 = pickTop3FromTop5MostUsed(topApps);
+    if (top3.length === 0) return;
+
+    void (async () => {
+      try {
+        const pendingGoalId = await AsyncStorage.getItem(SIGNUP_GOAL_NEEDS_TOP3_KEY);
+        if (!pendingGoalId) return;
+        const target =
+          goals.find((g) => g.id === pendingGoalId) ??
+          goals.find((g) => g.type === "daily" && g.status === "pending" && (!g.blockedApps || g.blockedApps.length === 0));
+        if (!target) return;
+
+        signupGoalAttachedRef.current = true;
+        const updatedGoals = goals.map((g) =>
+          g.id === target.id ? { ...g, blockApps: true, blockedApps: top3 } : g
+        );
+        await AsyncStorage.setItem("@hadaf/local_goals_backup_v1", JSON.stringify(updatedGoals)).catch(() => {});
+        queryClient.setQueryData(getListGoalsQueryKey(), updatedGoals);
+        void syncGoalAutomation(updatedGoals);
+
+        if (!target.id.startsWith("local-")) {
+          await customFetch(`/api/goals/${target.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ blockApps: true, blockedApps: top3 }),
+          }).catch(() => {});
+        }
+        await AsyncStorage.removeItem(SIGNUP_GOAL_NEEDS_TOP3_KEY).catch(() => {});
+        void refetchGoals();
+      } catch {}
+    })();
+  }, [nativePermGranted, topApps, goals, queryClient, refetchGoals]);
 
   // DoomScore baseline for brand-new users: starts at 0 from the moment they first log in!
   const [newUserDoomBaseline, setNewUserDoomBaseline] = useState<{
