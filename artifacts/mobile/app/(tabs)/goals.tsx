@@ -65,6 +65,10 @@ import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
 import ForfeitModal from "@/components/ForfeitModal";
 import KeyboardFloatingPreview from "@/components/KeyboardFloatingPreview";
+import PermissionBottomSheet, {
+  readCurrentPermissions,
+  type PermissionKey,
+} from "@/components/PermissionBottomSheet";
 import { useColors } from "@/hooks/useColors";
 import {
   getListGoalsQueryKey,
@@ -1441,6 +1445,9 @@ export default function GoalsScreen() {
     remainingSeconds: number;
     totalSeconds: number;
   } | null>(null);
+  const [goalPermSheetVisible, setGoalPermSheetVisible] = useState(false);
+  const [goalPermItems, setGoalPermItems] = useState<PermissionKey[]>(["accessibility"]);
+  const pendingGoalActionRef = useRef<(() => void) | null>(null);
   const promptedWindowIdsRef = useRef<Set<string>>(new Set());
   const prevActiveGoalRef = useRef<{ goal: Goal; windowId: string } | null>(null);
   const enforcedWindowIdRef = useRef<string | null>(null);
@@ -1488,16 +1495,16 @@ export default function GoalsScreen() {
           const remMins = Math.max(1, Math.ceil(found.remainingSeconds / 60));
           if (enforcedWindowIdRef.current !== found.window.id || !isNativeGoalSessionActive()) {
             enforcedWindowIdRef.current = found.window.id;
-            void enforceActiveGoalBlockingNow(found.goal, remMins);
+            void enforceActiveGoalBlockingNow(found.goal, remMins, found.window.endMs);
             void syncGoalAutomation(goals, true);
           }
         }
 
-        // Display live mini timer on notification bar throughout the goal session (Point 2)
+        // Single synced Goal Session timer on notification bar (Android defers automatically to AccessibilityService when active)
         if (found.remainingSeconds > 0) {
           try {
             showNativeNotification(
-              `${found.goal.durationMinutes} m`,
+              "Goal Session",
               `${found.goal.durationMinutes} m`,
               true,
               found.remainingSeconds
@@ -1521,14 +1528,16 @@ export default function GoalsScreen() {
               dismissNativeNotification();
               void stopNativeGoalSession();
             } catch {}
-            // Play default system alarm sound on goal duration completion
+            // Single deduplicated Goal completion notification + strictly 3 vibrations (handled natively on Android)
             try {
               playNativeCompletionAlarm(
                 "Goal Session Complete 🎯",
                 `Your Goal Session "${latestGoal.title}" finished and has been marked completed!`
               );
             } catch {}
-            Vibration.vibrate([0, 600, 200, 600, 200, 600, 200, 1000]);
+            if (Platform.OS !== "android") {
+              Vibration.vibrate([0, 350, 200, 350, 200, 350]);
+            }
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             // Automatically mark Goal Session as completed when its duration finishes!
             void handleConfirmTrulyDone(latestGoal);
@@ -1784,7 +1793,7 @@ export default function GoalsScreen() {
     }
   };
 
-  const handleAddGoal = (draft: GoalDraft) => {
+  const commitAddGoal = (draft: GoalDraft) => {
     const nowIso = new Date().toISOString();
     const optimisticGoal: Goal = {
       id: `local-${Date.now()}`,
@@ -1853,7 +1862,28 @@ export default function GoalsScreen() {
     );
   };
 
-  const handleUpdateGoal = (id: string, draft: GoalDraft) => {
+  const requireGoalBlockingPerms = (draft: GoalDraft, onAllowed: () => void) => {
+    if (Platform.OS === "android" && isNativeAppBlockerSupported && draft.blockApps !== false) {
+      const cur = readCurrentPermissions();
+      const missing: PermissionKey[] = [];
+      if (!cur.accessibility) missing.push("accessibility");
+      if (!cur.notificationListener) missing.push("notificationListener");
+      if (missing.length > 0) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        pendingGoalActionRef.current = onAllowed;
+        setGoalPermItems(missing);
+        setGoalPermSheetVisible(true);
+        return;
+      }
+    }
+    onAllowed();
+  };
+
+  const handleAddGoal = (draft: GoalDraft) => {
+    requireGoalBlockingPerms(draft, () => commitAddGoal(draft));
+  };
+
+  const commitUpdateGoal = (id: string, draft: GoalDraft) => {
     const nextGoals = goals.map((g) =>
       g.id === id
         ? {
@@ -1884,6 +1914,10 @@ export default function GoalsScreen() {
         { onSuccess: () => refetch() },
       );
     }
+  };
+
+  const handleUpdateGoal = (id: string, draft: GoalDraft) => {
+    requireGoalBlockingPerms(draft, () => commitUpdateGoal(id, draft));
   };
 
   const handleEditGoal = (goal: Goal) => {
@@ -2237,6 +2271,25 @@ export default function GoalsScreen() {
         filters={filters}
         onApply={(f) => { setFilters(f); setShowFilters(false); }}
         onClose={() => setShowFilters(false)}
+      />
+
+      {/* Strict Permission Gate for Goal App Blocking */}
+      <PermissionBottomSheet
+        visible={goalPermSheetVisible}
+        title="Permissions Required for Goal Blocking"
+        subtitle="Enable these permissions so Hadaf can automatically block distracting apps and silence alerts during your Goal Session."
+        items={goalPermItems}
+        blocking
+        onAllGranted={() => {
+          setGoalPermSheetVisible(false);
+          const action = pendingGoalActionRef.current;
+          pendingGoalActionRef.current = null;
+          if (action) action();
+        }}
+        onClose={() => {
+          pendingGoalActionRef.current = null;
+          setGoalPermSheetVisible(false);
+        }}
       />
     </View>
   );

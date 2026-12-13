@@ -69,6 +69,8 @@ class AppBlockerModule : Module() {
     const val KEY_GOAL_END      = "goalSessionEndMs"
     const val KEY_GOAL_TITLE    = "goalSessionTitle"
     const val KEY_SCREENTIME_WARNED_DAY = "screenTimeWarnedDayStr"
+    const val KEY_CUSTOM_PENALTY_PACKAGES = "customPenaltyPackages"
+    const val KEY_LAST_GOAL_COMPLETE_NOTIF_MS = "lastGoalCompleteNotifMs"
     // JSON array of upcoming blocking windows, e.g. [{"start":1700000000000,"end":1700003600000,"pkgs":["com.instagram.android"]}]
     // Written by JS (goal schedules) and enforced by HadafAccessibilityService even if the app process is dead.
     const val KEY_SCHEDULED   = "scheduledBlocks"
@@ -252,7 +254,22 @@ class AppBlockerModule : Module() {
           .putStringSet(KEY_BLOCKED, pkgSet)
           .putLong(KEY_SESSION_END, endMs)
           .commit()
-        // Notify the running service immediately if it's active
+        HadafAccessibilityService.instance?.onSessionStarted(pkgSet, endMs)
+      }
+      Unit
+    }
+
+    Function("startSessionWithEndMs") { packageNames: List<String>, endMsDouble: Double ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val endMs = endMsDouble.toLong().coerceAtLeast(System.currentTimeMillis() + 5_000L)
+        val pkgSet = HashSet<String>(packageNames)
+        prefs(ctx).edit().remove(KEY_BLOCKED).commit()
+        prefs(ctx).edit()
+          .putBoolean(KEY_ACTIVE, true)
+          .putStringSet(KEY_BLOCKED, pkgSet)
+          .putLong(KEY_SESSION_END, endMs)
+          .commit()
         HadafAccessibilityService.instance?.onSessionStarted(pkgSet, endMs)
       }
       Unit
@@ -289,6 +306,33 @@ class AppBlockerModule : Module() {
           .commit()
         HadafAccessibilityService.instance?.onGoalSessionStarted(pkgSet, endMs, goalTitle.ifEmpty { "Goal Session" })
         HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+      }
+      Unit
+    }
+
+    Function("startGoalSessionWithEndMs") { packageNames: List<String>, endMsDouble: Double, goalTitle: String ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val endMs = endMsDouble.toLong().coerceAtLeast(System.currentTimeMillis() + 5_000L)
+        val pkgSet = HashSet<String>(packageNames)
+        prefs(ctx).edit().remove(KEY_GOAL_BLOCKED).commit()
+        prefs(ctx).edit()
+          .putBoolean(KEY_GOAL_ACTIVE, true)
+          .putStringSet(KEY_GOAL_BLOCKED, pkgSet)
+          .putLong(KEY_GOAL_END, endMs)
+          .putString(KEY_GOAL_TITLE, goalTitle.ifEmpty { "Goal Session" })
+          .commit()
+        HadafAccessibilityService.instance?.onGoalSessionStarted(pkgSet, endMs, goalTitle.ifEmpty { "Goal Session" })
+        HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+      }
+      Unit
+    }
+
+    Function("setCustomPenaltyPackages") { packageNames: List<String> ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val clean = HashSet<String>(packageNames.filter { it.isNotBlank() && !HadafAccessibilityService.WHATSAPP_PACKAGES.contains(it) })
+        prefs(ctx).edit().putStringSet(KEY_CUSTOM_PENALTY_PACKAGES, clean).apply()
       }
       Unit
     }
@@ -408,9 +452,18 @@ class AppBlockerModule : Module() {
           return@Function Unit
         }
 
-        // Sticky Live Timer Notification matching the exact screenshot:
-        // Title = "MM:SS" (or "HH:MM:SS"), Subtitle = "<totalDuration> / <endClockTime HH:mm>",
-        // Purple Hourglass Icon on the left, NO Cancel/Pause/Dismiss buttons!
+        // Single-Source-of-Truth Guard:
+        // When HadafAccessibilityService is running, it ALREADY owns the single pinned timer notification
+        // (notifId = 999) synced to the exact sessionEndMs / goalEndMs / penaltyEndMs.
+        // Never run a competing second timer runnable that causes flicker / two switching timers!
+        val svc = HadafAccessibilityService.instance
+        if (svc != null && svc.hasActiveTimerNow()) {
+          timerRunnable?.let { mainHandler.removeCallbacks(it) }
+          timerRunnable = null
+          timerEndMs = 0L
+          return@Function Unit
+        }
+
         val candidateEndMs = System.currentTimeMillis() + (safeSeconds * 1000L)
         if (timerEndMs == 0L || kotlin.math.abs(candidateEndMs - timerEndMs) > 3500L) {
           timerEndMs = candidateEndMs
@@ -420,13 +473,19 @@ class AppBlockerModule : Module() {
             formatDurationShort(safeSeconds)
           }
         }
+        val sessionLabel = when {
+          title.contains("goal", ignoreCase = true) -> "Goal Session"
+          title.contains("cool", ignoreCase = true) -> "Cool Down"
+          title.contains("penalty", ignoreCase = true) -> "Penalty"
+          else -> "Focus Session"
+        }
 
         timerRunnable?.let { mainHandler.removeCallbacks(it) }
 
         val tickRunnable = object : Runnable {
           override fun run() {
             val now = System.currentTimeMillis()
-            val remSecs = ((timerEndMs - now + 500L) / 1000L).toInt()
+            val remSecs = kotlin.math.ceil((timerEndMs - now).coerceAtLeast(0L) / 1000.0).toInt()
             if (remSecs <= 0) {
               manager.cancel(999)
               timerEndMs = 0L
@@ -442,13 +501,13 @@ class AppBlockerModule : Module() {
             }
 
             val endClockStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timerEndMs))
-            val subLine = "$timerTotalDurationLabel / $endClockStr"
+            val subLine = "$timerTotalDurationLabel · Ends at $endClockStr"
 
             val builder = NotificationCompat.Builder(ctx, channelId)
               .setSmallIcon(getStatusBarSmallIcon(ctx))
               .setLargeIcon(getHourglassBitmap())
               .setColor(0xFF5B5CEB.toInt())
-              .setContentTitle(timeStr)
+              .setContentTitle("$sessionLabel · $timeStr")
               .setContentText(subLine)
               .setPriority(NotificationCompat.PRIORITY_DEFAULT)
               .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -474,6 +533,17 @@ class AppBlockerModule : Module() {
     Function("playCompletionAlarm") { title: String, body: String ->
       val ctx = appContext.reactContext
       if (ctx != null) {
+        val now = System.currentTimeMillis()
+        val isGoalAlert = title.contains("goal", ignoreCase = true)
+        if (isGoalAlert) {
+          val lastGoalMs = prefs(ctx).getLong(KEY_LAST_GOAL_COMPLETE_NOTIF_MS, 0L)
+          // Deduplicate: never fire twice if HadafAccessibilityService just notified Goal completion!
+          if (now - lastGoalMs < 15_000L) {
+            return@Function Unit
+          }
+          prefs(ctx).edit().putLong(KEY_LAST_GOAL_COMPLETE_NOTIF_MS, now).apply()
+          HadafAccessibilityService.vibrateTriple(ctx)
+        }
         try {
           activeAlarmRingtone?.stop()
         } catch (_: Exception) {}
@@ -751,9 +821,12 @@ class AppBlockerModule : Module() {
         val safeMins = durationMinutes.coerceAtLeast(1)
         val endMs = System.currentTimeMillis() + safeMins * 60_000L
         val pkgSet = if (packageNames.isEmpty()) {
-          HashSet(HadafAccessibilityService.ALL_SOCIAL_EXCEPT_WHATSAPP)
+          HashSet(HadafAccessibilityService.getCoolDownBlockedPackages(ctx))
         } else {
-          HashSet(packageNames)
+          val merged = HashSet(HadafAccessibilityService.getCoolDownBlockedPackages(ctx))
+          merged.addAll(packageNames)
+          merged.removeAll(HadafAccessibilityService.WHATSAPP_PACKAGES)
+          merged
         }
         prefs(ctx).edit()
           .putBoolean(KEY_PENALTY_ACTIVE, true)
@@ -780,7 +853,7 @@ class AppBlockerModule : Module() {
         val durationMins = 30 + prevStrikes * 5
         val nextStrikes = prevStrikes + 1
         val endMs = System.currentTimeMillis() + durationMins * 60_000L
-        val pkgSet = HashSet(HadafAccessibilityService.ALL_SOCIAL_EXCEPT_WHATSAPP)
+        val pkgSet = HashSet(HadafAccessibilityService.getCoolDownBlockedPackages(ctx))
         p.edit()
           .putInt(KEY_FORFEIT_STRIKES, nextStrikes)
           .putBoolean(KEY_PENALTY_ACTIVE, true)

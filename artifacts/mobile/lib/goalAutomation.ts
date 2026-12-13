@@ -199,7 +199,8 @@ export function resolvePackagesForAppNames(
  */
 export async function enforceActiveGoalBlockingNow(
   goal: Goal,
-  remainingMinutes: number
+  remainingMinutes: number,
+  exactEndMs?: number
 ): Promise<void> {
   if (Platform.OS === "web" || !isNativeAppBlockerSupported) return;
   if ((goal as any).blockApps === false) return;
@@ -219,7 +220,12 @@ export async function enforceActiveGoalBlockingNow(
     }
 
     if (targetPkgs.length > 0) {
-      await startNativeGoalSession(targetPkgs, Math.max(1, remainingMinutes), goal.title || "Goal Session");
+      await startNativeGoalSession(
+        targetPkgs,
+        Math.max(1, remainingMinutes),
+        goal.title || "Goal Session",
+        exactEndMs
+      );
     }
   } catch (e) {
     console.warn("[Goals] enforceActiveGoalBlockingNow error:", e);
@@ -583,7 +589,12 @@ async function applyBlocking(goals: Goal[]) {
     if (jsBlockedWindow !== active.id) {
       jsBlockedWindow = active.id;
     }
-    await startNativeGoalSession(targetPkgs, remainingMins, activeItem.goal.title || "Goal Session");
+    await startNativeGoalSession(
+      targetPkgs,
+      remainingMins,
+      activeItem.goal.title || "Goal Session",
+      active.endMs
+    );
   } else if (!activeItem && jsBlockedWindow) {
     jsBlockedWindow = null;
     await stopNativeGoalSession();

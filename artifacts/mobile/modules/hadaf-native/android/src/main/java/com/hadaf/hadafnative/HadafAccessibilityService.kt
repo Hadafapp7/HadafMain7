@@ -101,12 +101,55 @@ class HadafAccessibilityService : AccessibilityService() {
 
     val WHATSAPP_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
 
-    /** Returns all Social Media + installed Game packages, strictly EXCLUDING WhatsApp (Point 3). */
+    val ALL_BROWSER_PACKAGES = setOf(
+      "com.android.chrome",
+      "com.brave.browser",
+      "org.mozilla.firefox",
+      "com.microsoft.emmx",
+      "com.opera.browser",
+      "com.opera.mini.native",
+      "com.sec.android.app.sbrowser",
+      "com.duckduckgo.mobile.android",
+      "com.kiwibrowser.browser",
+      "com.vivaldi.browser",
+      "com.UCMobile.intl",
+      "com.mi.globalbrowser",
+      "com.android.browser"
+    )
+
+    /**
+     * Unified default Penalty & Cool Down block list:
+     *   1. All Social Media apps EXCLUDING WhatsApp
+     *   2. All installed Games
+     *   3. All installed Web Browsers
+     *   4. Any extra high-usage apps the user added via the Weekly Top-Apps suggestion popup
+     */
     fun getCoolDownBlockedPackages(ctx: Context): Set<String> {
       val result = HashSet<String>(ALL_SOCIAL_EXCEPT_WHATSAPP)
       result.addAll(POPULAR_GAME_PACKAGES)
+      result.addAll(ALL_BROWSER_PACKAGES)
+
+      // Include user-added custom penalty/cooldown apps
+      try {
+        val prefs = ctx.getSharedPreferences(AppBlockerModule.PREFS_NAME, Context.MODE_PRIVATE)
+        val custom = prefs.getStringSet(AppBlockerModule.KEY_CUSTOM_PENALTY_PACKAGES, emptySet())
+        if (!custom.isNullOrEmpty()) {
+          result.addAll(custom)
+        }
+      } catch (_: Exception) {}
+
       try {
         val pm = ctx.packageManager
+        // Detect any installed browsers via HTTP intent resolution
+        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+        val browserResolves = pm.queryIntentActivities(browserIntent, 0)
+        for (ri in browserResolves) {
+          val bPkg = ri.activityInfo?.packageName
+          if (!bPkg.isNullOrEmpty() && bPkg != ctx.packageName) {
+            result.add(bPkg)
+          }
+        }
+
         val installed = pm.getInstalledApplications(0)
         for (app in installed) {
           val pkg = app.packageName ?: continue
@@ -116,7 +159,8 @@ class HadafAccessibilityService : AccessibilityService() {
             lower.contains(".game") || lower.contains("games") || lower.contains("pubg") ||
             lower.contains("bgmi") || lower.contains("freefire") || lower.contains("clash")
           val isSocial = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && app.category == android.content.pm.ApplicationInfo.CATEGORY_SOCIAL)
-          if (isGame || isSocial) {
+          val isBrowser = lower.contains("browser") || lower.contains("chrome") || lower.contains("firefox") || lower.contains("opera")
+          if (isGame || isSocial || isBrowser) {
             result.add(pkg)
           }
         }
@@ -377,16 +421,16 @@ class HadafAccessibilityService : AccessibilityService() {
       onSessionExpiredInBackground()
     }
 
-    // 2.5 Keep persistent, un-dismissable live timer notification firmly pinned in the status bar
-    // (survives removing Hadaf from recents, offline mode, and immediately re-pins if user tries to swipe it away!)
+    // 2.5 Keep ONE single, rock-solid, un-dismissable live timer notification synced to exact endMs
+    //     Uses ceil((endMs - now) / 1000.0) to match React Native screen countdown to the exact second!
     if (penaltyEndMs > now) {
-      val remSecs = ((penaltyEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
+      val remSecs = kotlin.math.ceil((penaltyEndMs - now) / 1000.0).toInt().coerceAtLeast(1)
       updatePinnedTimerNotification(mode = "penalty", remSecs = remSecs, endMs = penaltyEndMs)
     } else if (goalEndMs > now) {
-      val remSecs = ((goalEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
+      val remSecs = kotlin.math.ceil((goalEndMs - now) / 1000.0).toInt().coerceAtLeast(1)
       updatePinnedTimerNotification(mode = "goal", remSecs = remSecs, endMs = goalEndMs)
     } else if (sessionEndMs > now) {
-      val remSecs = ((sessionEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
+      val remSecs = kotlin.math.ceil((sessionEndMs - now) / 1000.0).toInt().coerceAtLeast(1)
       updatePinnedTimerNotification(mode = "focus", remSecs = remSecs, endMs = sessionEndMs)
     }
 
@@ -703,8 +747,8 @@ class HadafAccessibilityService : AccessibilityService() {
       val activePenTitle = prefs.getString(AppBlockerModule.KEY_PENALTY_TITLE, "PENALTY") ?: "PENALTY"
       val titleStr = when (mode) {
         "penalty" -> "$activePenTitle · $clockStr"
-        "goal" -> "GOAL SESSION · $clockStr"
-        else -> "FOCUS SESSION · $clockStr"
+        "goal" -> "Goal Session · $clockStr"
+        else -> "Focus Session · $clockStr"
       }
       val bodyStr = when (mode) {
         "penalty" -> "Apps locked until $endClockStr"
@@ -810,13 +854,24 @@ class HadafAccessibilityService : AccessibilityService() {
     } catch (_: Exception) {}
 
     if (wasActive) {
-      postAlertNotification(
-        notifId = 1002,
-        title = "Goal Session Complete 🎯",
-        body = "Your Goal Session \"$finishedTitle\" is complete and apps are unlocked!"
-      )
-      playAlarmChime()
+      val now = System.currentTimeMillis()
+      val lastGoalMs = prefs.getLong(AppBlockerModule.KEY_LAST_GOAL_COMPLETE_NOTIF_MS, 0L)
+      if (now - lastGoalMs >= 15_000L) {
+        prefs.edit().putLong(AppBlockerModule.KEY_LAST_GOAL_COMPLETE_NOTIF_MS, now).apply()
+        vibrateThreeTimes()
+        postAlertNotification(
+          notifId = 1002,
+          title = "Goal Session Complete 🎯",
+          body = "Your Goal Session \"$finishedTitle\" is complete and apps are unlocked!"
+        )
+        playAlarmChime()
+      }
     }
+  }
+
+  fun hasActiveTimerNow(): Boolean {
+    val now = System.currentTimeMillis()
+    return (penaltyEndMs > now) || (goalEndMs > now) || (sessionEndMs > now)
   }
 
   fun hasActiveScheduledGoalWindowNow(now: Long): Boolean {

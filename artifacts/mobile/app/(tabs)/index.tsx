@@ -39,6 +39,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
 import { CardSkeleton, StatCardRowSkeleton } from "@/components/CardSkeletonLoader";
+import PermissionBottomSheet from "@/components/PermissionBottomSheet";
+import WeeklyPenaltySuggestionModal, {
+  type WeeklySuggestedApp,
+} from "@/components/WeeklyPenaltySuggestionModal";
 import { useColors } from "@/hooks/useColors";
 import { checkAndNotifyTargetAlerts } from "@/lib/targetAlerts";
 import {
@@ -75,6 +79,7 @@ import {
   openOverlaySettings,
   requestUsagePermission,
   resetNativeDoomScoreForNewUser,
+  setNativeCustomPenaltyPackages,
   setNativeDoomScoreTarget,
   syncInitialNativeDoomScore,
   syncNativeScreenTimeMinutes,
@@ -1271,6 +1276,13 @@ export default function HomeScreen() {
   const [nativePermGranted, setNativePermGranted] = useState(false);
   const [a11yGranted, setA11yGranted] = useState(true);
   const [overlayGranted, setOverlayGranted] = useState(true);
+  const [showHomePermSheet, setShowHomePermSheet] = useState(false);
+  const homePermPromptedRef = React.useRef(false);
+  const [weeklySuggestions, setWeeklySuggestions] = useState<WeeklySuggestedApp[]>([]);
+  const [weeklySuggestionKey, setWeeklySuggestionKey] = useState<string>("");
+  const [showWeeklySuggestion, setShowWeeklySuggestion] = useState(false);
+  const [savingWeeklyApps, setSavingWeeklyApps] = useState(false);
+  const weeklySyncedRef = React.useRef(false);
   const [loadingStats, setLoadingStats] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -1393,6 +1405,10 @@ export default function HomeScreen() {
       const pStatus = getPermissionStatus();
       setA11yGranted(pStatus.hasAccessibilityPermission);
       setOverlayGranted(pStatus.hasOverlayPermission);
+      if ((!pStatus.hasAccessibilityPermission || !pStatus.hasOverlayPermission) && !homePermPromptedRef.current) {
+        homePermPromptedRef.current = true;
+        setTimeout(() => setShowHomePermSheet(true), 450);
+      }
     }
 
     if (perm) {
@@ -1469,6 +1485,50 @@ export default function HomeScreen() {
                 )
               );
               void refetchAppUsage();
+            } catch {}
+          })();
+        }
+
+        // Weekly Top-5 sync & next-week >5h Penalty/Cool Down suggestion check
+        if (!weeklySyncedRef.current && combined.length > 0) {
+          weeklySyncedRef.current = true;
+          const top5Weekly = [...combined]
+            .sort((a, b) => (b.totalMinutes || b.dailyMinutes) - (a.totalMinutes || a.dailyMinutes))
+            .slice(0, 5)
+            .map((a) => ({
+              appName: a.appName,
+              packageName: a.packageName,
+              category: a.category,
+              weeklyMinutes: a.totalMinutes || a.dailyMinutes,
+              dailyAvgMinutes: a.weeklyAvgMinutes || Math.round((a.totalMinutes || a.dailyMinutes) / 7),
+            }));
+          void (async () => {
+            try {
+              await customFetch("/api/penalty-apps/weekly-sync", {
+                method: "POST",
+                body: JSON.stringify({ apps: top5Weekly }),
+              });
+              const res = await customFetch<{
+                weekKey?: string;
+                suggestions?: WeeklySuggestedApp[];
+                customApps?: { appName: string; packageName?: string | null }[];
+              }>("/api/penalty-apps/suggestions");
+
+              const customPkgs = (res?.customApps ?? [])
+                .map((c) => c.packageName)
+                .filter((p): p is string => Boolean(p));
+              if (customPkgs.length > 0) {
+                setNativeCustomPenaltyPackages(customPkgs);
+              }
+
+              if (res?.weekKey && Array.isArray(res.suggestions) && res.suggestions.length > 0) {
+                const seenKey = await AsyncStorage.getItem("@hadaf/weekly_penalty_prompt_seen_v1");
+                if (seenKey !== res.weekKey) {
+                  setWeeklySuggestionKey(res.weekKey);
+                  setWeeklySuggestions(res.suggestions);
+                  setShowWeeklySuggestion(true);
+                }
+              }
             } catch {}
           })();
         }
@@ -1895,6 +1955,57 @@ export default function HomeScreen() {
         onEnable={handleRequestPermission}
         enabling={updateSettings.isPending}
       />
+      <PermissionBottomSheet
+        visible={showHomePermSheet}
+        title="Enable Hadaf Protections"
+        subtitle="Allow Accessibility & Overlay so the floating DoomScore mini-player and instant app blocking work seamlessly."
+        items={["accessibility", "overlay"]}
+        onAllGranted={() => {
+          setA11yGranted(true);
+          setOverlayGranted(true);
+        }}
+        onClose={() => {
+          setShowHomePermSheet(false);
+          if (Platform.OS === "android" && isNativeAppBlockerSupported) {
+            const pStatus = getPermissionStatus();
+            setA11yGranted(pStatus.hasAccessibilityPermission);
+            setOverlayGranted(pStatus.hasOverlayPermission);
+          }
+        }}
+      />
+      <WeeklyPenaltySuggestionModal
+        visible={showWeeklySuggestion}
+        apps={weeklySuggestions}
+        saving={savingWeeklyApps}
+        onConfirm={async (selected) => {
+          setSavingWeeklyApps(true);
+          try {
+            const res = await customFetch<{
+              customApps?: { appName: string; packageName?: string | null }[];
+            }>("/api/penalty-apps/add", {
+              method: "POST",
+              body: JSON.stringify({
+                apps: selected.map((a) => ({ appName: a.appName, packageName: a.packageName })),
+              }),
+            });
+            const allPkgs = (res?.customApps ?? [])
+              .map((c) => c.packageName)
+              .filter((p): p is string => Boolean(p));
+            if (allPkgs.length > 0) setNativeCustomPenaltyPackages(allPkgs);
+            if (weeklySuggestionKey) {
+              await AsyncStorage.setItem("@hadaf/weekly_penalty_prompt_seen_v1", weeklySuggestionKey);
+            }
+          } catch {}
+          setSavingWeeklyApps(false);
+          setShowWeeklySuggestion(false);
+        }}
+        onDismiss={() => {
+          if (weeklySuggestionKey) {
+            AsyncStorage.setItem("@hadaf/weekly_penalty_prompt_seen_v1", weeklySuggestionKey).catch(() => {});
+          }
+          setShowWeeklySuggestion(false);
+        }}
+      />
 
       <ScrollView scrollEventThrottle={16} decelerationRate="normal" 
         style={styles.scroll}
@@ -1912,60 +2023,6 @@ export default function HomeScreen() {
           />
         }
       >
-
-        {/* ── Instant Day-1 Mini-Player & Blocker Setup Banner (disappears automatically once enabled) ── */}
-        {Platform.OS === "android" && isNativeAppBlockerSupported && (!a11yGranted || !overlayGranted) && (
-          <View
-            style={{
-              backgroundColor: "#111114",
-              borderRadius: 18,
-              padding: 14,
-              borderWidth: 1,
-              borderColor: "rgba(250, 204, 21, 0.35)",
-              gap: 10,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <MaterialIcons name="layers" size={18} color="#facc15" />
-              <Text style={{ fontSize: 12, fontFamily: "Inter_700Bold", color: "#fff", letterSpacing: 0.4 }}>
-                ACTIVATE LIVE MINI-PLAYER &amp; BLOCKER
-              </Text>
-            </View>
-            <Text style={{ fontSize: 11, fontFamily: "Inter_400Regular", color: "rgba(255,255,255,0.72)", lineHeight: 16 }}>
-              Enable these permissions once so the floating DoomScore mini-player &amp; instant limit alerts work immediately on Instagram, YouTube, Snapchat, Facebook &amp; X.
-            </Text>
-            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-              {!a11yGranted && (
-                <TouchableOpacity
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    openAccessibilitySettings();
-                  }}
-                  activeOpacity={0.85}
-                  style={{ backgroundColor: "#fff", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12 }}
-                >
-                  <Text style={{ fontSize: 11, fontFamily: "Inter_700Bold", color: "#000" }}>
-                    1. Enable Accessibility
-                  </Text>
-                </TouchableOpacity>
-              )}
-              {!overlayGranted && (
-                <TouchableOpacity
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    openOverlaySettings();
-                  }}
-                  activeOpacity={0.85}
-                  style={{ backgroundColor: "#fff", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12 }}
-                >
-                  <Text style={{ fontSize: 11, fontFamily: "Inter_700Bold", color: "#000" }}>
-                    2. Enable Overlay
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          </View>
-        )}
 
         {/* ── AI Coach Reality Check & Motivation Widget (auto-refreshes every 1m, not on manual swipe) ── */}
         <AiCoachWidget firstName={firstName} />

@@ -44,6 +44,30 @@ const STATEMENTS: string[] = [
     metadata jsonb,
     sent_at timestamptz NOT NULL DEFAULT now()
   )`,
+  // Weekly top-5 most used apps table (drives next-week >5h penalty/cooldown suggestion popup)
+  `CREATE TABLE IF NOT EXISTS weekly_top_apps (
+    id serial PRIMARY KEY,
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    week_key text NOT NULL,
+    app_name text NOT NULL,
+    package_name text,
+    category text,
+    weekly_total_minutes integer NOT NULL DEFAULT 0,
+    daily_avg_minutes integer NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, week_key, app_name)
+  )`,
+  // Extra apps the user chose to include in Penalty & Cool Down timers (excluded from future suggestions)
+  `CREATE TABLE IF NOT EXISTS user_penalty_apps (
+    id serial PRIMARY KEY,
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    app_name text NOT NULL,
+    package_name text,
+    added_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, app_name)
+  )`,
+  `ALTER TABLE public.weekly_top_apps ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE public.user_penalty_apps ENABLE ROW LEVEL SECURITY`,
 ];
 
 let done: Promise<void> | null = null;

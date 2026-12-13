@@ -29,7 +29,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 
 import { useSubscription } from "@/hooks/useSubscription";
 import Animated, {
@@ -52,6 +52,10 @@ import { checkFocusGoalConflict, type SchedulableGoal } from "@/lib/sessionConfl
 import { isSocialOrGameApp } from "@/lib/usageStats";
 import ForfeitModal from "@/components/ForfeitModal";
 import KeyboardFloatingPreview from "@/components/KeyboardFloatingPreview";
+import PermissionBottomSheet, {
+  readCurrentPermissions,
+  type PermissionKey,
+} from "@/components/PermissionBottomSheet";
 import { useColors } from "@/hooks/useColors";
 import {
   type FocusSession,
@@ -922,6 +926,15 @@ export default function FocusScreen() {
     hasOverlayPermission: false,
   });
   const [hasNotifListener, setHasNotifListener] = useState(true);
+  const [permSheetVisible, setPermSheetVisible] = useState(false);
+  const [permSheetItems, setPermSheetItems] = useState<PermissionKey[]>(["notificationListener"]);
+  const [permSheetBlocking, setPermSheetBlocking] = useState(false);
+  const [permSheetTitle, setPermSheetTitle] = useState("Block Distracting Notifications");
+  const [permSheetSubtitle, setPermSheetSubtitle] = useState(
+    "Allow Hadaf to silence notifications from blocked apps while your Focus Session is running."
+  );
+  const pendingStartAfterPermRef = useRef(false);
+  const notifPromptedRef = useRef(false);
 
   const [deviceUsedApps, setDeviceUsedApps] = useState<AppEntry[]>([]);
   const [deviceAppsLoaded, setDeviceAppsLoaded] = useState(false);
@@ -1115,6 +1128,32 @@ export default function FocusScreen() {
     setHasNotifListener(hasNotificationListenerPermission());
   }, []);
 
+  // Show Notification Blocker bottom-sheet popup when entering Focus tab if disabled
+  useFocusEffect(
+    useCallback(() => {
+      checkPerms();
+      if (
+        Platform.OS === "android" &&
+        isNativeAppBlockerSupported &&
+        sessionStateRef.current === "idle" &&
+        !notifPromptedRef.current
+      ) {
+        const cur = readCurrentPermissions();
+        if (!cur.notificationListener) {
+          notifPromptedRef.current = true;
+          pendingStartAfterPermRef.current = false;
+          setPermSheetItems(["notificationListener"]);
+          setPermSheetBlocking(false);
+          setPermSheetTitle("Block App Notifications");
+          setPermSheetSubtitle(
+            "Enable Notification Blocker so distracting apps cannot send alerts during your Focus Sessions."
+          );
+          setPermSheetVisible(true);
+        }
+      }
+    }, [checkPerms])
+  );
+
   // Hydrate persisted active Focus Session (survives removing Hadaf from Recents!)
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -1265,11 +1304,11 @@ export default function FocusScreen() {
       const rem = Math.max(0, limit - totalElapsed);
       setRemaining(rem);
 
-      // Update native notification every second so notification bar always shows live mini timer
+      // Keep native notification fallback synced (Android AccessibilityService drives the single live timer when active)
       if (rem > 0) {
         try {
           showNativeNotification(
-            `${duration} m`,
+            "Focus Session",
             `${duration} m`,
             true,
             rem
@@ -1360,17 +1399,6 @@ export default function FocusScreen() {
     }
 
     clearPauseTimer();
-    // Schedule active focus session notifications with total seconds
-    try {
-      showNativeNotification(
-        `${duration} m`,
-        `${duration} m`,
-        true,
-        duration * 60
-      );
-    } catch (e) {
-      console.warn("Failed to schedule notifications on start:", e);
-    }
 
     const nativeIdentifiers = Array.from(
       new Set(
@@ -1400,8 +1428,20 @@ export default function FocusScreen() {
       })
     ).catch(() => {});
 
-    // Start native OS-level blocking (no-op on web / Expo Go)
-    void startNativeSession(nativeIdentifiers, duration);
+    // Start native OS-level blocking FIRST with exact endTimeMs so a single synced Focus Session timer drives the notification bar
+    void startNativeSession(nativeIdentifiers, duration, endTimeMs);
+
+    // Fallback notification call (deferred automatically on Android when AccessibilityService is driving the live timer)
+    try {
+      showNativeNotification(
+        "Focus Session",
+        `${duration} m`,
+        true,
+        duration * 60
+      );
+    } catch (e) {
+      console.warn("Failed to schedule notifications on start:", e);
+    }
     startFocusSession.mutate(
       { data: { intention: intention.trim() || undefined, plannedDurationMinutes: duration, blockedApps } },
       {
@@ -1497,20 +1537,61 @@ export default function FocusScreen() {
       return;
     }
 
+    // Strict feature gate: require Accessibility, Overlay, and Notification Blocker on Android before starting Focus Session
+    if (Platform.OS === "android" && isNativeAppBlockerSupported) {
+      const cur = readCurrentPermissions();
+      const missing: PermissionKey[] = [];
+      if (!cur.accessibility) missing.push("accessibility");
+      if (!cur.overlay) missing.push("overlay");
+      if (!cur.notificationListener) missing.push("notificationListener");
+      if (missing.length > 0) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        pendingStartAfterPermRef.current = true;
+        setPermSheetItems(missing);
+        setPermSheetBlocking(true);
+        setPermSheetTitle("Permissions Required to Focus");
+        setPermSheetSubtitle(
+          "Enable all required permissions below so Hadaf can block apps and silence their notifications during your session."
+        );
+        setPermSheetVisible(true);
+        return;
+      }
+    }
+
     setShowConfirm(true);
   };
 
+  const resolveNativeIdentifiers = useCallback(() => {
+    return Array.from(
+      new Set(
+        blockedApps.flatMap((name) => {
+          const fromKnown = Object.entries(KNOWN_APPS)
+            .filter(([, v]) => v.name.toLowerCase() === name.toLowerCase())
+            .map(([pkg]) => pkg);
+          const fromDevice = availableApps
+            .filter((a) => a.name.toLowerCase() === name.toLowerCase() && a.packageName)
+            .map((a) => a.packageName!);
+          return [...fromKnown, ...fromDevice];
+        })
+      )
+    );
+  }, [blockedApps, availableApps]);
+
   const handleAutoResume = () => {
     clearPauseTimer();
-    setStartTime(Date.now());
+    const now = Date.now();
+    const remSecs = Math.max(1, durationRef.current * 60 - accumulatedTimeRef.current);
+    const newEndMs = now + remSecs * 1000;
+    setStartTime(now);
     setSessionState("running");
 
+    void startNativeSession(resolveNativeIdentifiers(), Math.max(1, Math.ceil(remSecs / 60)), newEndMs);
     try {
       showNativeNotification(
-        `${duration} m`,
-        `${duration} m`,
+        "Focus Session",
+        `${durationRef.current} m`,
         true,
-        remaining || (duration * 60)
+        remSecs
       );
     } catch (e) {}
   };
@@ -1550,15 +1631,19 @@ export default function FocusScreen() {
   const handleResume = () => {
     clearPauseTimer();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setStartTime(Date.now());
+    const now = Date.now();
+    const remSecs = Math.max(1, duration * 60 - accumulatedTime);
+    const newEndMs = now + remSecs * 1000;
+    setStartTime(now);
     setSessionState("running");
 
+    void startNativeSession(resolveNativeIdentifiers(), Math.max(1, Math.ceil(remSecs / 60)), newEndMs);
     try {
       showNativeNotification(
-        `${duration} m`,
+        "Focus Session",
         `${duration} m`,
         true,
-        remaining || (duration * 60)
+        remSecs
       );
     } catch (e) {}
   };
@@ -1630,7 +1715,7 @@ export default function FocusScreen() {
         try {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
           showNativeNotification(
-            `${duration} m`,
+            "Focus Session",
             `${duration} m`,
             true,
             remaining
@@ -1718,56 +1803,7 @@ export default function FocusScreen() {
             </View>
           </Animated.View>
 
-          {/* Permission warning card */}
-          {Platform.OS === "android" && isNativeAppBlockerSupported && (!perms.hasAccessibilityPermission || !perms.hasOverlayPermission || !hasNotifListener) && (
-            <Animated.View
-              entering={isWeb ? undefined : FadeInDown.delay(10).springify()}
-              style={[styles.permissionCard, { backgroundColor: colors.card, borderColor: "#eab308", borderWidth: 1 }]}
-            >
-              <View style={styles.permissionHeader}>
-                <MaterialIcons name="warning" size={20} color="#eab308" />
-                <Text style={[styles.permissionTitle, { color: colors.onSurface }]}>APP BLOCKING SETUP REQUIRED</Text>
-              </View>
-              <Text style={[styles.permissionText, { color: colors.outline }]}>
-                To block distracting apps, show the DoomScore mini-player, and silence blocked app notifications, enable:
-              </Text>
-              <View style={[styles.permissionActionRow, { flexWrap: "wrap" }]}>
-                {!perms.hasAccessibilityPermission && (
-                  <TouchableOpacity
-                    style={[styles.permissionBtnSmall, { backgroundColor: colors.primary }]}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      openAccessibilitySettings();
-                    }}
-                  >
-                    <Text style={styles.permissionBtnTextSmall}>1. Enable Accessibility</Text>
-                  </TouchableOpacity>
-                )}
-                {!perms.hasOverlayPermission && (
-                  <TouchableOpacity
-                    style={[styles.permissionBtnSmall, { backgroundColor: colors.primary }]}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      openOverlaySettings();
-                    }}
-                  >
-                    <Text style={styles.permissionBtnTextSmall}>2. Enable Overlay</Text>
-                  </TouchableOpacity>
-                )}
-                {!hasNotifListener && (
-                  <TouchableOpacity
-                    style={[styles.permissionBtnSmall, { backgroundColor: colors.primary }]}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      openNotificationListenerSettings();
-                    }}
-                  >
-                    <Text style={styles.permissionBtnTextSmall}>3. Block App Notifications</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </Animated.View>
-          )}
+          {/* Permissions are managed cleanly via PermissionBottomSheet + Privacy & Security */}
 
           {/* Timer ring */}
           <Animated.View entering={isWeb ? undefined : FadeInDown.delay(40).springify()}>
@@ -2219,6 +2255,27 @@ export default function FocusScreen() {
         }}
         onClose={() => setShowForfeitModal(false)}
         onForfeited={handleForfeitConfirm}
+      />
+
+      <PermissionBottomSheet
+        visible={permSheetVisible}
+        title={permSheetTitle}
+        subtitle={permSheetSubtitle}
+        items={permSheetItems}
+        blocking={permSheetBlocking}
+        onAllGranted={() => {
+          checkPerms();
+          if (pendingStartAfterPermRef.current) {
+            pendingStartAfterPermRef.current = false;
+            setPermSheetVisible(false);
+            setShowConfirm(true);
+          }
+        }}
+        onClose={() => {
+          pendingStartAfterPermRef.current = false;
+          setPermSheetVisible(false);
+          checkPerms();
+        }}
       />
     </View>
   );

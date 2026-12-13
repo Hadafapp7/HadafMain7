@@ -14,6 +14,7 @@ import subscriptionRouter from "./subscription.js";
 import adminRouter from "./admin.js";
 import analyticsRouter from "./analytics.js";
 import coachRouter from "./coach.js";
+import penaltyAppsRouter from "./penalty-apps.js";
 
 const router: IRouter = Router();
 
@@ -32,5 +33,6 @@ router.use(subscriptionRouter);
 router.use(adminRouter);
 router.use(analyticsRouter);
 router.use(coachRouter);
+router.use(penaltyAppsRouter);
 
 export default router;

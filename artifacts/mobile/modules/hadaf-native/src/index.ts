@@ -142,12 +142,17 @@ export function openOverlaySettings(): void {
  */
 export async function startNativeSession(
   identifiers: string[],
-  durationMinutes: number
+  durationMinutes: number,
+  exactEndMs?: number
 ): Promise<void> {
   if (!isNative || !AppBlockerNative) return;
   try {
     if (isAndroid) {
-      AppBlockerNative.startSession(identifiers, durationMinutes);
+      if (exactEndMs && exactEndMs > Date.now() && typeof AppBlockerNative.startSessionWithEndMs === "function") {
+        AppBlockerNative.startSessionWithEndMs(identifiers, exactEndMs);
+      } else {
+        AppBlockerNative.startSession(identifiers, durationMinutes);
+      }
     } else {
       await AppBlockerNative.startSession(identifiers, durationMinutes);
     }
@@ -178,18 +183,32 @@ export async function stopNativeSession(): Promise<void> {
 export async function startNativeGoalSession(
   identifiers: string[],
   durationMinutes: number,
-  goalTitle: string
+  goalTitle: string,
+  exactEndMs?: number
 ): Promise<void> {
   if (!isNative || !AppBlockerNative) return;
   try {
-    if (isAndroid && typeof AppBlockerNative.startGoalSession === "function") {
-      AppBlockerNative.startGoalSession(identifiers, durationMinutes, goalTitle || "Goal Session");
+    if (isAndroid) {
+      if (exactEndMs && exactEndMs > Date.now() && typeof AppBlockerNative.startGoalSessionWithEndMs === "function") {
+        AppBlockerNative.startGoalSessionWithEndMs(identifiers, exactEndMs, goalTitle || "Goal Session");
+      } else if (typeof AppBlockerNative.startGoalSession === "function") {
+        AppBlockerNative.startGoalSession(identifiers, durationMinutes, goalTitle || "Goal Session");
+      }
     } else if (isIOS) {
       await AppBlockerNative.startSession(identifiers, durationMinutes);
     }
   } catch (e) {
     console.warn("[HadafNative] startGoalSession failed:", e);
   }
+}
+
+export function setNativeCustomPenaltyPackages(packageNames: string[]): void {
+  if (!isAndroid || !AppBlockerNative || typeof AppBlockerNative.setCustomPenaltyPackages !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.setCustomPenaltyPackages(packageNames);
+  } catch {}
 }
 
 export async function stopNativeGoalSession(): Promise<void> {
