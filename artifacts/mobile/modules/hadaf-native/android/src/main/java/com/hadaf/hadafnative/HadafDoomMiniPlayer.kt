@@ -124,25 +124,26 @@ class HadafDoomMiniPlayer(
         animateAccentColor(desiredAccent)
       }
 
-      if (!isAttached) {
+      // Auto-heal if Android detached the window (e.g. after screen rotation, SystemUI restart, or pre-bind attach)
+      if (!isAttached || pillView == null || pillView?.isAttachedToWindow == false) {
+        if (pillView != null && isAttached) {
+          try {
+            activeWindowManager?.removeViewImmediate(pillView)
+          } catch (_: Exception) {}
+        }
+        isAttached = false
+        isShowing = false
+        pillView = null
         attachView()
       }
 
       val v = pillView ?: return@post
+      val needsRedraw = !isShowing || v.visibility != View.VISIBLE || changed || droppedSharply
       if (!isShowing || v.visibility != View.VISIBLE) {
         isShowing = true
         v.visibility = View.VISIBLE
-        v.updateState(
-          currentScore,
-          currentTarget,
-          currentScreenMins,
-          currentScreenTarget,
-          warningSecondsLeft,
-          currentAccentColor,
-          currentDoomColor,
-          currentScreenColor
-        )
-      } else if (changed || droppedSharply) {
+      }
+      if (needsRedraw) {
         v.updateState(
           currentScore,
           currentTarget,
@@ -350,6 +351,17 @@ class HadafDoomMiniPlayer(
       layoutParams = chosenParams
       isAttached = true
       isShowing = true
+      // Immediately render current telemetry on first frame so it NEVER attaches blank or stale!
+      view.updateState(
+        currentScore,
+        currentTarget,
+        currentScreenMins,
+        currentScreenTarget,
+        warningSecondsLeft,
+        currentAccentColor,
+        currentDoomColor,
+        currentScreenColor
+      )
     } else {
       isAttached = false
       isShowing = false

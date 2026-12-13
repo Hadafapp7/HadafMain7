@@ -68,7 +68,11 @@ import {
   type AppUsageStat,
   getDeviceUsageStats,
   getLiveDoomScore,
+  getPermissionStatus,
   hasUsagePermission,
+  isNativeAppBlockerSupported,
+  openAccessibilitySettings,
+  openOverlaySettings,
   requestUsagePermission,
   resetNativeDoomScoreForNewUser,
   setNativeDoomScoreTarget,
@@ -1265,6 +1269,8 @@ export default function HomeScreen() {
     });
   }, []);
   const [nativePermGranted, setNativePermGranted] = useState(false);
+  const [a11yGranted, setA11yGranted] = useState(true);
+  const [overlayGranted, setOverlayGranted] = useState(true);
   const [loadingStats, setLoadingStats] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -1383,6 +1389,11 @@ export default function HomeScreen() {
     const perm = hasUsagePermission();
     console.log(`[Home] checkAndLoadStats: hasUsagePermission returned: ${perm}`);
     setNativePermGranted(perm);
+    if (Platform.OS === "android" && isNativeAppBlockerSupported) {
+      const pStatus = getPermissionStatus();
+      setA11yGranted(pStatus.hasAccessibilityPermission);
+      setOverlayGranted(pStatus.hasOverlayPermission);
+    }
 
     if (perm) {
       if (memoryMostUsedCache.length === 0) {
@@ -1901,6 +1912,60 @@ export default function HomeScreen() {
           />
         }
       >
+
+        {/* ── Instant Day-1 Mini-Player & Blocker Setup Banner (disappears automatically once enabled) ── */}
+        {Platform.OS === "android" && isNativeAppBlockerSupported && (!a11yGranted || !overlayGranted) && (
+          <View
+            style={{
+              backgroundColor: "#111114",
+              borderRadius: 18,
+              padding: 14,
+              borderWidth: 1,
+              borderColor: "rgba(250, 204, 21, 0.35)",
+              gap: 10,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <MaterialIcons name="layers" size={18} color="#facc15" />
+              <Text style={{ fontSize: 12, fontFamily: "Inter_700Bold", color: "#fff", letterSpacing: 0.4 }}>
+                ACTIVATE LIVE MINI-PLAYER &amp; BLOCKER
+              </Text>
+            </View>
+            <Text style={{ fontSize: 11, fontFamily: "Inter_400Regular", color: "rgba(255,255,255,0.72)", lineHeight: 16 }}>
+              Enable these permissions once so the floating DoomScore mini-player &amp; instant limit alerts work immediately on Instagram, YouTube, Snapchat, Facebook &amp; X.
+            </Text>
+            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+              {!a11yGranted && (
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    openAccessibilitySettings();
+                  }}
+                  activeOpacity={0.85}
+                  style={{ backgroundColor: "#fff", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12 }}
+                >
+                  <Text style={{ fontSize: 11, fontFamily: "Inter_700Bold", color: "#000" }}>
+                    1. Enable Accessibility
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {!overlayGranted && (
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    openOverlaySettings();
+                  }}
+                  activeOpacity={0.85}
+                  style={{ backgroundColor: "#fff", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12 }}
+                >
+                  <Text style={{ fontSize: 11, fontFamily: "Inter_700Bold", color: "#000" }}>
+                    2. Enable Overlay
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        )}
 
         {/* ── AI Coach Reality Check & Motivation Widget (auto-refreshes every 1m, not on manual swipe) ── */}
         <AiCoachWidget firstName={firstName} />

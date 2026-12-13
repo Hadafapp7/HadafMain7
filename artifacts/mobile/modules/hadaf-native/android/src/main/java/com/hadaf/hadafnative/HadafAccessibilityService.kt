@@ -233,6 +233,15 @@ class HadafAccessibilityService : AccessibilityService() {
       notificationTimeout = 50
     }
     serviceInfo = info
+    // Immediately sync state & tick once the millisecond Accessibility connects (zero delay!)
+    syncStateFromPrefs()
+    lastUsageRefreshMs = 0L
+    lastFgPollMs = 0L
+    mainHandler.post {
+      try {
+        onOneSecondTick()
+      } catch (_: Exception) {}
+    }
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1028,23 +1037,31 @@ class HadafAccessibilityService : AccessibilityService() {
   }
 
   /**
-   * Reliable fallback foreground app detector using UsageEvents over the last 10s
-   * (guarantees Mini-Player appears even when OEM ROMs throttle AccessibilityEvents).
+   * Reliable fallback foreground app detector using UsageEvents over the last 5 minutes.
+   * Tracks RESUMED vs PAUSED/SCREEN_OFF so even if a user scrolls Reels for 4 minutes without
+   * opening a new activity, Hadaf STILL knows Instagram/Snapchat/YouTube/Facebook/X is active!
    */
   private fun detectForegroundViaUsageStats(now: Long): String? {
     if (!hasUsageAccess()) return null
     return try {
       val um = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-      val events = um.queryEvents(now - 10_000L, now)
+      val events = um.queryEvents(now - 300_000L, now)
       val ev = UsageEvents.Event()
-      var latestPkg: String? = null
+      var activePkg: String? = null
       while (events != null && events.hasNextEvent()) {
         events.getNextEvent(ev)
-        if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && !ev.packageName.isNullOrEmpty()) {
-          latestPkg = ev.packageName
+        val t = ev.eventType
+        val p = ev.packageName
+        if (t == UsageEvents.Event.SCREEN_NON_INTERACTIVE || t == UsageEvents.Event.DEVICE_SHUTDOWN) {
+          activePkg = null
+        } else if (t == UsageEvents.Event.ACTIVITY_RESUMED && !p.isNullOrEmpty() && !isTransientSystemPkg(p)) {
+          activePkg = p
+        } else if (t == UsageEvents.Event.ACTIVITY_PAUSED && !p.isNullOrEmpty() && p == activePkg) {
+          // Only clear if another app doesn't immediately resume
+          activePkg = null
         }
       }
-      latestPkg
+      activePkg
     } catch (_: Exception) {
       null
     }
