@@ -25,7 +25,11 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useDialog } from "@/components/AppDialog";
+import { HadafInlineLoader } from "@/components/AppLoadingScreen";
+import HadafLottie from "@/components/HadafLottie";
 import { type BillingPeriod, useSubscription } from "@/hooks/useSubscription";
+
+const PAYMENT_SUCCESS_LOTTIE = require("../assets/animations/hadaf-payment-success.json");
 
 const isWeb = Platform.OS === "web";
 const INK = "#0a0a0a";
@@ -424,12 +428,12 @@ export default function SubscriptionScreen() {
         )}
       </ScrollView>
 
-      {/* Swiggy/Zomato-style Payment Processing + Savage Welcome to Pro Popup */}
-      <Modal visible={purchaseStage !== "idle"} transparent animationType="fade">
+      {/* Pure Black & White Payment Processing + Payment Successful Lottie Modal */}
+      <Modal visible={purchaseStage !== "idle"} transparent animationType="fade" statusBarTranslucent>
         <View
           style={{
             flex: 1,
-            backgroundColor: "rgba(0,0,0,0.8)",
+            backgroundColor: "rgba(0,0,0,0.88)",
             alignItems: "center",
             justifyContent: "center",
             paddingHorizontal: 24,
@@ -440,32 +444,19 @@ export default function SubscriptionScreen() {
               style={{
                 width: "100%",
                 maxWidth: 330,
-                backgroundColor: "#0a0a0c",
+                backgroundColor: "#000000",
                 borderRadius: 28,
                 paddingVertical: 34,
                 paddingHorizontal: 24,
                 alignItems: "center",
-                gap: 14,
+                gap: 10,
                 borderWidth: 1.5,
-                borderColor: "rgba(255,255,255,0.14)",
+                borderColor: "rgba(255,255,255,0.18)",
               }}
             >
-              <View
-                style={{
-                  width: 78,
-                  height: 78,
-                  borderRadius: 39,
-                  backgroundColor: "rgba(34,197,94,0.12)",
-                  borderWidth: 2,
-                  borderColor: "rgba(34,197,94,0.35)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ActivityIndicator size="large" color="#22c55e" />
-              </View>
-              <Text style={{ color: "#4ade80", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.6 }}>
-                PAYMENT PROCESSING
+              <HadafInlineLoader compact light={false} />
+              <Text style={{ color: "rgba(255,255,255,0.6)", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.8 }}>
+                PAYMENT VERIFICATION
               </Text>
               <Text style={{ color: "#ffffff", fontSize: 20, fontFamily: "Inter_700Bold", textAlign: "center" }}>
                 Securing Hadaf Pro...
@@ -479,64 +470,42 @@ export default function SubscriptionScreen() {
               style={{
                 width: "100%",
                 maxWidth: 340,
-                backgroundColor: "#0a0a0c",
+                backgroundColor: "#000000",
                 borderRadius: 28,
-                paddingVertical: 30,
+                paddingVertical: 28,
                 paddingHorizontal: 24,
                 alignItems: "center",
                 borderWidth: 1.5,
-                borderColor: "rgba(34, 197, 94, 0.5)",
+                borderColor: "rgba(255, 255, 255, 0.25)",
               }}
             >
-              <View style={{ width: 112, height: 112, alignItems: "center", justifyContent: "center" }}>
-                <Animated.View
-                  style={[
-                    {
-                      position: "absolute",
-                      width: 96,
-                      height: 96,
-                      borderRadius: 48,
-                      borderWidth: 3,
-                      borderColor: "#22c55e",
-                    },
-                    proPulseAnim,
-                  ]}
-                />
-                <Animated.View
-                  style={[
-                    {
-                      width: 84,
-                      height: 84,
-                      borderRadius: 42,
-                      backgroundColor: "#22c55e",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderWidth: 4,
-                      borderColor: "#052e16",
-                    },
-                    proCheckAnim,
-                  ]}
-                >
-                  <MaterialIcons name="check" size={46} color="#000000" />
-                </Animated.View>
-              </View>
+              <HadafLottie
+                source={PAYMENT_SUCCESS_LOTTIE}
+                autoPlay
+                loop={false}
+                speed={1.0}
+                style={{ width: 256, height: 170 }}
+                fallbackColor="#FFFFFF"
+              />
 
               <View
                 style={{
-                  marginTop: 12,
-                  backgroundColor: "rgba(34, 197, 94, 0.16)",
-                  paddingHorizontal: 12,
+                  marginTop: 6,
+                  backgroundColor: "rgba(255, 255, 255, 0.12)",
+                  paddingHorizontal: 14,
                   paddingVertical: 5,
                   borderRadius: 999,
+                  borderWidth: 1,
+                  borderColor: "rgba(255, 255, 255, 0.2)",
                 }}
               >
-                <Text style={{ color: "#4ade80", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.4 }}>
-                  PAYMENT CONFIRMED · PRO ACTIVE
+                <Text style={{ color: "#ffffff", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 1.5 }}>
+                  PAYMENT VERIFIED · PRO ACTIVE
                 </Text>
               </View>
 
-              <Text style={{ color: "#ffffff", fontSize: 23, fontFamily: "Inter_700Bold", textAlign: "center", marginTop: 12 }}>
-                Welcome to Pro Plan
+              <Text style={{ color: "#ffffff", fontSize: 22, fontFamily: "Inter_700Bold", textAlign: "center", marginTop: 12 }}>
+                Welcome to Hadaf Pro
               </Text>
 
               <View
@@ -546,7 +515,7 @@ export default function SubscriptionScreen() {
                   borderRadius: 16,
                   padding: 14,
                   borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.1)",
+                  borderColor: "rgba(255,255,255,0.12)",
                 }}
               >
                 <Text style={{ color: "rgba(255,255,255,0.88)", fontSize: 13, fontFamily: "Inter_500Medium", textAlign: "center", lineHeight: 20 }}>
@@ -558,7 +527,7 @@ export default function SubscriptionScreen() {
                 style={{
                   marginTop: 20,
                   width: "100%",
-                  backgroundColor: "#22c55e",
+                  backgroundColor: "#ffffff",
                   borderRadius: 999,
                   height: 50,
                   alignItems: "center",

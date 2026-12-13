@@ -22,6 +22,7 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import KeyboardFloatingPreview, { useKeyboardState } from "@/components/KeyboardFloatingPreview";
+import VerificationSuccessOverlay from "@/components/VerificationSuccessOverlay";
 
 const isWeb = Platform.OS === "web";
 const EMAIL_REGEX = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -48,6 +49,7 @@ export default function CompleteProfileScreen() {
   const [email, setEmail] = useState("");
   const [focusedField, setFocusedField] = useState<"name" | "email" | null>(null);
   const [saving, setSaving] = useState(false);
+  const [showSignUpVerified, setShowSignUpVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hydrated = useRef(false);
   const emailInputRef = useRef<TextInput>(null);
@@ -97,7 +99,12 @@ export default function CompleteProfileScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await AsyncStorage.setItem("@hadaf/profile_complete_v1", "true").catch(() => {});
       await queryClient.invalidateQueries({ queryKey: ["userMe"] });
-      router.replace("/(tabs)" as any);
+      // Show pure B&W ID verification animation over frosted white blur when Sign Up completes
+      setShowSignUpVerified(true);
+      setTimeout(() => {
+        setShowSignUpVerified(false);
+        router.replace("/(tabs)" as any);
+      }, 3100);
     } catch (e: any) {
       console.log("[CompleteProfile] Save failed (handled):", e);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -247,6 +254,14 @@ export default function CompleteProfileScreen() {
           }
         }}
         insideKeyboardAvoiding
+      />
+
+      <VerificationSuccessOverlay
+        visible={showSignUpVerified}
+        badge="SIGN UP COMPLETE · HADAF"
+        title="Identity Verified"
+        subtitle="Your Hadaf account is ready. Locking in..."
+        speed={1.9}
       />
     </KeyboardAvoidingView>
   );

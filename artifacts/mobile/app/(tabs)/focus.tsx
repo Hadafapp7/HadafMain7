@@ -133,9 +133,45 @@ function iconForApp(name: string, category?: string | null): React.ComponentProp
   const c = (category || "").toLowerCase();
   if (c.includes("game")) return "sports-esports";
   if (c.includes("social")) return "group";
+  if (c.includes("browser")) return "public";
   if (c.includes("video") || c.includes("entertainment")) return "play-circle-filled";
   return "apps";
 }
+
+function isNoiseOrPlaceholderApp(name?: string | null, pkg?: string | null): boolean {
+  const n = (name || "").trim().toLowerCase();
+  const p = (pkg || "").trim().toLowerCase();
+  if (!n) return true;
+  if (
+    n === "messaging app" ||
+    n === "social app" ||
+    n === "browser" ||
+    n === "messages" ||
+    n === "messaging" ||
+    n === "phone" ||
+    n === "call" ||
+    n === "contacts" ||
+    n === "settings" ||
+    n === "hadaf" ||
+    n === "system ui"
+  ) {
+    return true;
+  }
+  return (
+    p.includes("launcher") ||
+    p.includes("systemui") ||
+    p.includes("dialer") ||
+    p.includes("incallui") ||
+    p.includes("contacts") ||
+    p.includes("settings") ||
+    p.includes("mms") ||
+    p.includes("messaging") ||
+    p.includes("hadaf")
+  );
+}
+
+// Fast in-memory cache shared across Focus tab visits so Most Used Apps appear in 0ms
+let memoryFocusMostUsedApps: AppEntry[] = [];
 
 // ── Ring constants ─────────────────────────────────────────────────────────────
 const RING_SIZE     = 240;
@@ -854,6 +890,8 @@ export default function FocusScreen() {
   const [customInput, setCustomInput] = useState("");
   const customRef = useRef<TextInput>(null);
   const hasHydratedBlockedApps = useRef(false);
+  const hydratedFromRealDeviceRef = useRef(false);
+  const userEditedBlockedAppsRef = useRef(false);
 
   const [showForfeitModal, setShowForfeitModal] = useState(false);
   const [sessionState, setSessionState] = useState<SessionState>("idle");
@@ -936,124 +974,159 @@ export default function FocusScreen() {
   const pendingStartAfterPermRef = useRef(false);
   const notifPromptedRef = useRef(false);
 
-  const [deviceUsedApps, setDeviceUsedApps] = useState<AppEntry[]>([]);
-  const [deviceAppsLoaded, setDeviceAppsLoaded] = useState(false);
+  const [deviceUsedApps, setDeviceUsedApps] = useState<AppEntry[]>(memoryFocusMostUsedApps);
+  const [deviceAppsLoaded, setDeviceAppsLoaded] = useState(memoryFocusMostUsedApps.length > 0);
 
-  // Point 9: Load ONLY actually installed apps on this phone, ranked by screen time, capped at top 7!
+  // Instant 2-phase loader:
+  //   Phase 1 (<10ms): Hydrate immediately from Home's `hadaf_most_used_apps_v4` ({ day, items } or array) so real Most Used Apps render on frame 1!
+  //   Phase 2 (Fast): Refresh from today's native UsageStats (`days=1`), only scanning 7-day history / installed list if < 5 apps found.
   const loadDeviceMostUsedApps = useCallback(async () => {
     const map = new Map<string, AppEntry>();
-    let installedList: { appName: string; packageName: string; category: string }[] = [];
 
+    const upsertEntry = (entry: AppEntry) => {
+      if (isNoiseOrPlaceholderApp(entry.name, entry.packageName)) return;
+      const key = entry.name.trim().toLowerCase();
+      const existing = map.get(key);
+      if (!existing || (entry.dailyMinutes ?? 0) > (existing.dailyMinutes ?? 0)) {
+        map.set(key, {
+          ...entry,
+          packageName: entry.packageName || existing?.packageName,
+        });
+      }
+    };
+
+    const commitCurrentList = (markLoaded: boolean) => {
+      const sorted = Array.from(map.values())
+        .sort((a, b) => (b.dailyMinutes ?? 0) - (a.dailyMinutes ?? 0))
+        .slice(0, 7);
+      if (sorted.length > 0) {
+        memoryFocusMostUsedApps = sorted;
+        setDeviceUsedApps(sorted);
+        setDeviceAppsLoaded(true);
+      } else if (markLoaded) {
+        setDeviceAppsLoaded(true);
+      }
+    };
+
+    // Phase 1: Instant hydration from Home's Most Used Apps cache (properly parsing { day, items } AND legacy array!)
     try {
-      if (Platform.OS !== "web") {
-        installedList = await getInstalledDeviceApps();
+      const [rawV4, rawV3] = await Promise.all([
+        AsyncStorage.getItem("hadaf_most_used_apps_v4"),
+        AsyncStorage.getItem("hadaf_most_used_apps_v3"),
+      ]);
+      for (const raw of [rawV4, rawV3]) {
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          const items = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.items)
+              ? parsed.items
+              : [];
+          for (const item of items) {
+            if (!item?.appName) continue;
+            upsertEntry({
+              name: item.appName,
+              icon: iconForApp(item.appName, item.category),
+              category: item.category || "App",
+              packageName: item.packageName,
+              dailyMinutes: Number(item.dailyMinutes ?? item.totalMinutes) || 0,
+            });
+          }
+          if (map.size > 0) break;
+        } catch {}
+      }
+      if (map.size > 0) {
+        commitCurrentList(true);
       }
     } catch {}
 
-    const installedByPkg = new Map<string, { appName: string; packageName: string; category: string }>();
-    const installedByName = new Map<string, { appName: string; packageName: string; category: string }>();
-    for (const inst of installedList) {
-      installedByPkg.set(inst.packageName.toLowerCase(), inst);
-      installedByName.set(inst.appName.toLowerCase(), inst);
-    }
-    const isActuallyInstalled = (pkg?: string, name?: string): boolean => {
-      if (installedList.length === 0) return true; // non-Android fallback
-      if (pkg && installedByPkg.has(pkg.toLowerCase())) return true;
-      if (name && installedByName.has(name.toLowerCase())) return true;
-      return false;
-    };
-
-    try {
-      if (Platform.OS !== "web" && hasUsagePermission()) {
-        const [daily, weekly] = await Promise.all([
-          getDeviceUsageStats(1),
-          getDeviceUsageStats(7),
-        ]);
+    // Phase 2: Live native UsageStats (today first = fast!) without blocking on slow 7-day scan
+    if (Platform.OS !== "web" && hasUsagePermission()) {
+      try {
+        const daily = await getDeviceUsageStats(1);
         for (const d of daily) {
-          if (!d.appName || !isActuallyInstalled(d.packageName, d.appName)) continue;
-          map.set(d.appName, {
+          if (!d.appName) continue;
+          upsertEntry({
             name: d.appName,
             icon: iconForApp(d.appName, d.category),
             category: d.category || "App",
             packageName: d.packageName,
-            dailyMinutes: d.totalMinutes,
+            dailyMinutes: Number(d.totalMinutes) || 0,
           });
         }
-        for (const w of weekly) {
-          if (!w.appName || map.has(w.appName) || !isActuallyInstalled(w.packageName, w.appName)) continue;
-          map.set(w.appName, {
-            name: w.appName,
-            icon: iconForApp(w.appName, w.category),
-            category: w.category || "App",
-            packageName: w.packageName,
-            dailyMinutes: Math.max(0, Math.round(w.totalMinutes / 7)),
-          });
+        if (map.size > 0) {
+          commitCurrentList(true);
         }
-      }
-    } catch {}
+      } catch {}
 
-    if (map.size === 0) {
+      // Only fall back to 7-day scan if fewer than 5 apps had usage today (e.g. early morning)
+      if (map.size < 5) {
+        try {
+          const weekly = await getDeviceUsageStats(7);
+          for (const w of weekly) {
+            if (!w.appName) continue;
+            const key = w.appName.trim().toLowerCase();
+            if (map.has(key)) continue;
+            upsertEntry({
+              name: w.appName,
+              icon: iconForApp(w.appName, w.category),
+              category: w.category || "App",
+              packageName: w.packageName,
+              dailyMinutes: Math.max(1, Math.round((Number(w.totalMinutes) || 0) / 7)),
+            });
+          }
+          if (map.size > 0) {
+            commitCurrentList(true);
+          }
+        } catch {}
+      }
+    }
+
+    // Phase 3: Only if still < 5 apps (e.g. Usage Access not granted yet), fill from actually-installed Social/Games/Entertainment apps
+    if (Platform.OS !== "web" && map.size < 5) {
       try {
-        const cached =
-          (await AsyncStorage.getItem("hadaf_most_used_apps_v4")) ||
-          (await AsyncStorage.getItem("hadaf_most_used_apps_v3"));
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed)) {
-            for (const item of parsed) {
-              if (!item?.appName || !isActuallyInstalled(item.packageName, item.appName)) continue;
-              map.set(item.appName, {
-                name: item.appName,
-                icon: iconForApp(item.appName, item.category),
-                category: item.category || "App",
-                packageName: item.packageName,
-                dailyMinutes: Number(item.dailyMinutes) || 0,
-              });
-            }
+        const installedList = await getInstalledDeviceApps();
+        const priorityInstalled = [...installedList]
+          .filter((inst) => !isNoiseOrPlaceholderApp(inst.appName, inst.packageName))
+          .sort((a, b) => {
+            const aPrio = isSocialOrGameApp(a.appName, a.category, a.packageName) ? 1 : 0;
+            const bPrio = isSocialOrGameApp(b.appName, b.category, b.packageName) ? 1 : 0;
+            return bPrio - aPrio;
+          });
+        for (const inst of priorityInstalled) {
+          if (map.size >= 7) break;
+          const key = inst.appName.trim().toLowerCase();
+          if (!map.has(key)) {
+            upsertEntry({
+              name: inst.appName,
+              icon: iconForApp(inst.appName, inst.category),
+              category: inst.category || "App",
+              packageName: inst.packageName,
+              dailyMinutes: 0,
+            });
           }
         }
       } catch {}
     }
 
-    // Fill up to 7 apps using ONLY actually-installed apps (prioritizing Social/Games/Browser/Entertainment)
-    if (installedList.length > 0 && map.size < 7) {
-      const priorityInstalled = [...installedList].sort((a, b) => {
-        const aPrio = isSocialOrGameApp(a.appName, a.category, a.packageName) ? 1 : 0;
-        const bPrio = isSocialOrGameApp(b.appName, b.category, b.packageName) ? 1 : 0;
-        return bPrio - aPrio;
-      });
-      for (const inst of priorityInstalled) {
-        if (map.size >= 7) break;
-        if (!map.has(inst.appName)) {
-          map.set(inst.appName, {
-            name: inst.appName,
-            icon: iconForApp(inst.appName, inst.category),
-            category: inst.category || "App",
-            packageName: inst.packageName,
-            dailyMinutes: 0,
-          });
-        }
-      }
-    }
-
-    const list = Array.from(map.values())
-      .sort((a, b) => (b.dailyMinutes ?? 0) - (a.dailyMinutes ?? 0))
-      .slice(0, 7);
-    setDeviceUsedApps(list);
-    setDeviceAppsLoaded(true);
+    commitCurrentList(true);
   }, []);
 
   useEffect(() => {
     void loadDeviceMostUsedApps();
   }, [loadDeviceMostUsedApps]);
 
-  // Point 9: Strictly top 7 installed apps ranked by screen time (never appending uninstalled hardcoded apps!)
+  // Strictly top 7 most-used installed apps ranked by screen time (never flashing generic placeholders while native loads!)
   const availableApps = React.useMemo<AppEntry[]>(() => {
     if (deviceUsedApps.length > 0) {
       return deviceUsedApps.slice(0, 7);
     }
+    if (Platform.OS !== "web" && !deviceAppsLoaded) {
+      return [];
+    }
     return ALL_APPS.slice(0, 7);
-  }, [deviceUsedApps]);
+  }, [deviceUsedApps, deviceAppsLoaded]);
 
   // Point 12: Weekly most-used duration suggestions (randomized for new users, updated weekly by actual usage frequency)
   const [randomFallbackDurations, setRandomFallbackDurations] = useState<number[]>([15, 25, 45]);
@@ -1099,7 +1172,7 @@ export default function FocusScreen() {
     };
   }, [allSessions, randomFallbackDurations]);
 
-  // Top 3 suggested apps to block: strictly from the user's Most Used Apps list (never suggesting uninstalled apps like TikTok)
+  // Top 3 suggested apps to block: strictly from the user's Most Used Apps list (never flashing generic placeholders while loading!)
   const top3Suggested = React.useMemo<AppEntry[]>(() => {
     if (deviceUsedApps.length > 0) {
       const socialOrGames = deviceUsedApps.filter((a) =>
@@ -1110,9 +1183,12 @@ export default function FocusScreen() {
       );
       return [...socialOrGames, ...others].slice(0, 3);
     }
-    // Fallback to server appUsage ONLY if not TikTok (unless user logged it)
+    if (Platform.OS !== "web" && !deviceAppsLoaded) {
+      return [];
+    }
+    // Fallback to server appUsage ONLY if not TikTok or generic placeholder
     const fromServer = appUsage
-      .filter((a) => a.appName.toLowerCase() !== "tiktok")
+      .filter((a) => a.appName.toLowerCase() !== "tiktok" && !isNoiseOrPlaceholderApp(a.appName))
       .slice(0, 3)
       .map((a) => ({
         name: a.appName,
@@ -1120,7 +1196,7 @@ export default function FocusScreen() {
         category: a.category ?? "App",
       }));
     return fromServer.length > 0 ? fromServer : ALL_APPS.slice(0, 3);
-  }, [deviceUsedApps, appUsage]);
+  }, [deviceUsedApps, deviceAppsLoaded, appUsage]);
 
   const checkPerms = useCallback(() => {
     const status = getPermissionStatus();
@@ -1128,10 +1204,11 @@ export default function FocusScreen() {
     setHasNotifListener(hasNotificationListenerPermission());
   }, []);
 
-  // Show Notification Blocker bottom-sheet popup when entering Focus tab if disabled
+  // Show Notification Blocker bottom-sheet popup when entering Focus tab if disabled + instantly refresh Most Used Apps
   useFocusEffect(
     useCallback(() => {
       checkPerms();
+      void loadDeviceMostUsedApps();
       if (
         Platform.OS === "android" &&
         isNativeAppBlockerSupported &&
@@ -1151,7 +1228,7 @@ export default function FocusScreen() {
           setPermSheetVisible(true);
         }
       }
-    }, [checkPerms])
+    }, [checkPerms, loadDeviceMostUsedApps])
   );
 
   // Hydrate persisted active Focus Session (survives removing Hadaf from Recents!)
@@ -1218,33 +1295,40 @@ export default function FocusScreen() {
   // Keep sessionStateRef in sync so the AppState listener never has a stale closure
   useEffect(() => { sessionStateRef.current = sessionState; }, [sessionState]);
 
-  // Auto-populate blocked apps from the user's actual Most Used Apps (never forcing uninstalled apps like TikTok)
+  // Auto-populate blocked apps immediately from the user's actual Most Used Apps (never waiting on slow backend network or sticking on placeholders!)
   useEffect(() => {
-    if (hasHydratedBlockedApps.current) return;
-    if (!deviceAppsLoaded || persistedBlockedApps === undefined || appUsageLoading) return;
+    if (userEditedBlockedAppsRef.current) return;
+    if (!deviceAppsLoaded) return;
+
+    // Allow a one-time upgrade if we previously hydrated from fallback and real device Most Used Apps have now arrived
+    const hasRealDeviceApps = deviceUsedApps.length > 0;
+    if (hasHydratedBlockedApps.current && (!hasRealDeviceApps || hydratedFromRealDeviceRef.current)) {
+      return;
+    }
 
     const installedNames = new Set(deviceUsedApps.map((a) => a.name.toLowerCase()));
-    if (deviceUsedApps.length > 0) {
-      // Filter persisted blocked apps to ones actually present or selected, or use top3Suggested from Most Used Apps
+    if (hasRealDeviceApps) {
       const validPersisted = persistedBlockedApps
         .map((a) => a.appName)
-        .filter((name) => installedNames.has(name.toLowerCase()));
+        .filter((name) => !isNoiseOrPlaceholderApp(name) && installedNames.has(name.toLowerCase()));
       if (validPersisted.length > 0) {
         setBlockedApps(validPersisted);
-      } else {
+      } else if (top3Suggested.length > 0) {
         setBlockedApps(top3Suggested.map((a) => a.name));
       }
+      hydratedFromRealDeviceRef.current = true;
+      hasHydratedBlockedApps.current = true;
     } else if (persistedBlockedApps.length > 0) {
-      setBlockedApps(
-        persistedBlockedApps
-          .map((a) => a.appName)
-          .filter((n) => n.toLowerCase() !== "tiktok")
-      );
-    } else {
+      const cleaned = persistedBlockedApps
+        .map((a) => a.appName)
+        .filter((n) => n.toLowerCase() !== "tiktok" && !isNoiseOrPlaceholderApp(n));
+      setBlockedApps(cleaned.length > 0 ? cleaned : top3Suggested.map((a) => a.name));
+      hasHydratedBlockedApps.current = true;
+    } else if (top3Suggested.length > 0) {
       setBlockedApps(top3Suggested.map((a) => a.name));
+      hasHydratedBlockedApps.current = true;
     }
-    hasHydratedBlockedApps.current = true;
-  }, [deviceAppsLoaded, deviceUsedApps, persistedBlockedApps, appUsageLoading, top3Suggested]);
+  }, [deviceAppsLoaded, deviceUsedApps, persistedBlockedApps, top3Suggested]);
 
   // Monitor permissions and background-to-foreground transitions (for timer sync and overlay)
   useEffect(() => {
@@ -1733,6 +1817,7 @@ export default function FocusScreen() {
   const cardW    = (SCREEN_W - 40 - 9 * 3) / 4;
 
   const toggleApp = (name: string) => {
+    userEditedBlockedAppsRef.current = true;
     const entry = availableApps.find((a) => a.name === name);
     setBlockedApps((prev) => {
       const isBlocked = prev.includes(name);
@@ -1989,7 +2074,16 @@ export default function FocusScreen() {
                     </TouchableOpacity>
                   ) : (
                     <View style={[styles.appsCard, { backgroundColor: colors.card }]}>
-                      {availableApps.filter((a) => blockedApps.includes(a.name)).map((app, i, arr) => (
+                      {blockedApps.map((name) => {
+                        const found = availableApps.find((a) => a.name.toLowerCase() === name.toLowerCase());
+                        return (
+                          found ?? {
+                            name,
+                            icon: iconForApp(name),
+                            category: "Most Used",
+                          }
+                        );
+                      }).map((app, i, arr) => (
                         <View
                           key={app.name}
                           style={[
