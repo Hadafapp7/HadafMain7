@@ -136,27 +136,44 @@ export default function AppPromptsSheet() {
         visible={Boolean(updateInfo)}
         transparent
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={dismissUpdate}
       >
         <Pressable style={styles.backdrop} onPress={dismissUpdate}>
           <Pressable
-            style={[styles.sheet, { paddingBottom: Math.max(24, insets.bottom + 16) }]}
+            style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 14) }]}
             onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.handle} />
-            <View style={styles.iconCircle}>
-              <MaterialIcons name="system-update" size={26} color="#FFFFFF" />
+
+            {/* Top Module Card */}
+            <View style={styles.moduleCard}>
+              <View style={styles.moduleRow}>
+                <View style={styles.squareTile}>
+                  <MaterialIcons name="system-update" size={22} color="#0B0D14" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.title}>New update ready</Text>
+                  <Text style={styles.subtitle} numberOfLines={2}>
+                    {updateInfo?.releaseNotes || "Performance & stability improvements"}
+                  </Text>
+                </View>
+                <View style={styles.outlinePill}>
+                  <Text style={styles.outlinePillText}>v{updateInfo?.latestVersion}</Text>
+                </View>
+              </View>
             </View>
-            <Text style={styles.title}>New Update Available</Text>
-            <Text style={styles.subtitle}>
-              Hadaf v{updateInfo?.latestVersion} is live. {updateInfo?.releaseNotes}
-            </Text>
-            <TouchableOpacity style={styles.primaryBtn} activeOpacity={0.85} onPress={handleUpdateNow}>
-              <Text style={styles.primaryBtnText}>UPDATE NOW</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.secondaryBtn} activeOpacity={0.75} onPress={dismissUpdate}>
-              <Text style={styles.secondaryBtnText}>Later</Text>
-            </TouchableOpacity>
+
+            {/* Bottom Split CTA Row */}
+            <View style={styles.actionRow}>
+              <TouchableOpacity style={styles.primaryBtn} activeOpacity={0.86} onPress={handleUpdateNow}>
+                <MaterialIcons name="download" size={19} color="#FFFFFF" />
+                <Text style={styles.primaryBtnText}>Update now</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondarySquareBtn} activeOpacity={0.8} onPress={dismissUpdate}>
+                <MaterialIcons name="close" size={20} color="#0B0D14" />
+              </TouchableOpacity>
+            </View>
           </Pressable>
         </Pressable>
       </Modal>
@@ -166,45 +183,70 @@ export default function AppPromptsSheet() {
         visible={showRate}
         transparent
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={dismissRate}
       >
         <Pressable style={styles.backdrop} onPress={dismissRate}>
           <Pressable
-            style={[styles.sheet, { paddingBottom: Math.max(24, insets.bottom + 16) }]}
+            style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 14) }]}
             onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.handle} />
-            <View style={styles.iconCircle}>
-              <MaterialIcons name="star" size={26} color="#FFFFFF" />
+
+            {/* Top Module Card */}
+            <View style={styles.moduleCard}>
+              <View style={styles.moduleRow}>
+                <View style={styles.squareTile}>
+                  <MaterialIcons name="star" size={22} color="#0B0D14" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.title}>Enjoying Hadaf?</Text>
+                  <Text style={styles.subtitle}>
+                    Your feedback helps us sharpen focus tools
+                  </Text>
+                </View>
+                <View style={styles.outlinePill}>
+                  <Text style={styles.outlinePillText}>{stars}.0 ★</Text>
+                </View>
+              </View>
             </View>
-            <Text style={styles.title}>Enjoying Hadaf?</Text>
-            <Text style={styles.subtitle}>
-              Your review helps us keep building the sharpest anti-doomscroll focus tool. Tap a star to rate us!
-            </Text>
-            <View style={styles.starsRow}>
-              {[1, 2, 3, 4, 5].map((n) => (
-                <TouchableOpacity
-                  key={n}
-                  onPress={() => {
-                    Haptics.selectionAsync();
-                    setStars(n);
-                  }}
-                  hitSlop={6}
-                >
-                  <MaterialIcons
-                    name={n <= stars ? "star" : "star-border"}
-                    size={34}
-                    color={n <= stars ? "#0A0A0A" : "#D4D4D8"}
-                  />
-                </TouchableOpacity>
-              ))}
+
+            {/* Star Selector Module Card */}
+            <View style={styles.moduleCard}>
+              <View style={styles.starsRow}>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <TouchableOpacity
+                    key={n}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setStars(n);
+                    }}
+                    style={[
+                      styles.starTile,
+                      n <= stars && styles.starTileActive,
+                    ]}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialIcons
+                      name={n <= stars ? "star" : "star-border"}
+                      size={26}
+                      color={n <= stars ? "#FFFFFF" : "#A1A1AA"}
+                    />
+                  </TouchableOpacity>
+                ))}
+              </View>
             </View>
-            <TouchableOpacity style={styles.primaryBtn} activeOpacity={0.85} onPress={handleRateNow}>
-              <Text style={styles.primaryBtnText}>RATE ON STORE</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.secondaryBtn} activeOpacity={0.75} onPress={dismissRate}>
-              <Text style={styles.secondaryBtnText}>Remind me in 2 weeks</Text>
-            </TouchableOpacity>
+
+            {/* Bottom Split CTA Row */}
+            <View style={styles.actionRow}>
+              <TouchableOpacity style={styles.primaryBtn} activeOpacity={0.86} onPress={handleRateNow}>
+                <MaterialIcons name="rate-review" size={19} color="#FFFFFF" />
+                <Text style={styles.primaryBtnText}>Rate on Store</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondarySquareBtn} activeOpacity={0.8} onPress={dismissRate}>
+                <MaterialIcons name="close" size={20} color="#0B0D14" />
+              </TouchableOpacity>
+            </View>
           </Pressable>
         </Pressable>
       </Modal>
@@ -215,75 +257,117 @@ export default function AppPromptsSheet() {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    backgroundColor: "rgba(0, 0, 0, 0.42)",
     justifyContent: "flex-end",
   },
   sheet: {
     backgroundColor: "#FFFFFF",
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    paddingHorizontal: 24,
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
+    paddingHorizontal: 18,
     paddingTop: 12,
-    alignItems: "center",
-    gap: 10,
+    gap: 12,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.14,
+    shadowRadius: 24,
+    elevation: 18,
   },
   handle: {
-    width: 40,
+    width: 38,
     height: 4,
     borderRadius: 2,
     backgroundColor: "#E4E4E7",
-    marginBottom: 8,
-  },
-  iconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: "#0A0A0A",
-    alignItems: "center",
-    justifyContent: "center",
+    alignSelf: "center",
     marginBottom: 4,
   },
+  moduleCard: {
+    backgroundColor: "#F6F6F7",
+    borderRadius: 20,
+    padding: 14,
+  },
+  moduleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  squareTile: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   title: {
-    fontSize: 20,
+    fontSize: 16,
     fontFamily: "Inter_700Bold",
-    color: "#0A0A0A",
-    textAlign: "center",
+    color: "#0B0D14",
+    letterSpacing: -0.2,
   },
   subtitle: {
-    fontSize: 13,
-    fontFamily: "Inter_500Medium",
+    fontSize: 12.5,
+    fontFamily: "Inter_400Regular",
     color: "#71717A",
-    textAlign: "center",
-    lineHeight: 19,
-    paddingHorizontal: 8,
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  outlinePill: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1.2,
+    borderColor: "#18181B",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  outlinePillText: {
+    fontSize: 12,
+    fontFamily: "Inter_600SemiBold",
+    color: "#0B0D14",
   },
   starsRow: {
     flexDirection: "row",
-    gap: 10,
-    marginVertical: 8,
+    justifyContent: "space-between",
+    gap: 8,
   },
-  primaryBtn: {
-    width: "100%",
-    height: 50,
-    borderRadius: 999,
-    backgroundColor: "#0A0A0A",
+  starTile: {
+    flex: 1,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 6,
+  },
+  starTileActive: {
+    backgroundColor: "#0B0D14",
+  },
+  actionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 2,
+  },
+  primaryBtn: {
+    flex: 1,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#0B0D14",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
   },
   primaryBtnText: {
     color: "#FFFFFF",
-    fontSize: 13,
-    fontFamily: "Inter_700Bold",
-    letterSpacing: 1.2,
-  },
-  secondaryBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  secondaryBtnText: {
-    color: "#71717A",
-    fontSize: 13,
+    fontSize: 15,
     fontFamily: "Inter_600SemiBold",
+  },
+  secondarySquareBtn: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#F4F4F5",
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

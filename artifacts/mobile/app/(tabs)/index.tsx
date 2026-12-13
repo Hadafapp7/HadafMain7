@@ -514,82 +514,158 @@ function SelectAppsModal({ visible, onClose, onSubmit, submitting }: {
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.selectModalOuter}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
+      <View style={[styles.selectModalOuter, { backgroundColor: "rgba(0,0,0,0.42)" }]}>
         <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
-        <View style={styles.selectModalSheet}>
-          <View style={styles.selectModalHandle} />
+        <View
+          style={{
+            backgroundColor: "#FFFFFF",
+            borderTopLeftRadius: 32,
+            borderTopRightRadius: 32,
+            paddingHorizontal: 18,
+            paddingTop: 12,
+            paddingBottom: 28,
+            maxHeight: "82%",
+            gap: 12,
+            shadowColor: "#000000",
+            shadowOffset: { width: 0, height: -10 },
+            shadowOpacity: 0.14,
+            shadowRadius: 24,
+            elevation: 18,
+          }}
+        >
+          <View style={{ width: 38, height: 4, borderRadius: 2, backgroundColor: "#E4E4E7", alignSelf: "center", marginBottom: 4 }} />
 
-          <View style={styles.selectModalHeader}>
-            <Text style={styles.selectModalTitle}>MOST USED APPS</Text>
-            <TouchableOpacity onPress={onClose} hitSlop={14}>
-              <MaterialIcons name="close" size={20} color="#777" />
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.selectModalSub}>
-            Pick the apps you spend the most time on
-          </Text>
+          {/* Header Summary Module Card */}
+          <View style={{ backgroundColor: "#F6F6F7", borderRadius: 20, padding: 14, gap: 12 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+                <MaterialIcons name="apps" size={21} color="#0B0D14" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontFamily: "Inter_700Bold", color: "#0B0D14", letterSpacing: -0.2 }}>
+                  Log most used apps
+                </Text>
+                <Text style={{ fontSize: 12.5, fontFamily: "Inter_400Regular", color: "#71717A", marginTop: 2 }}>
+                  Pick the apps you spend the most time on
+                </Text>
+              </View>
+              <View style={{ backgroundColor: "#FFFFFF", borderWidth: 1.2, borderColor: "#18181B", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 5 }}>
+                <Text style={{ fontSize: 12, fontFamily: "Inter_600SemiBold", color: "#0B0D14" }}>
+                  {selected.length} picked
+                </Text>
+              </View>
+            </View>
 
-          <View style={styles.timeRow}>
-            <Text style={styles.timeRowLabel}>TIME PER APP</Text>
-            <View style={styles.timeBtns}>
-              {QUICK_TIMES.map(qt => (
-                <TouchableOpacity
-                  key={qt.mins}
-                  style={[styles.timeBtn, minsPerApp === qt.mins && styles.timeBtnActive]}
-                  onPress={() => { Haptics.selectionAsync(); setMinsPerApp(qt.mins); }}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[styles.timeBtnText, minsPerApp === qt.mins && styles.timeBtnTextActive]}>
-                    {qt.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_600SemiBold", color: "#71717A" }}>
+                Time per app
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {QUICK_TIMES.map(qt => (
+                  <TouchableOpacity
+                    key={qt.mins}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                      backgroundColor: minsPerApp === qt.mins ? "#0B0D14" : "#FFFFFF",
+                      borderWidth: 1,
+                      borderColor: minsPerApp === qt.mins ? "#0B0D14" : "#E4E4E7",
+                    }}
+                    onPress={() => { Haptics.selectionAsync(); setMinsPerApp(qt.mins); }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontSize: 12, fontFamily: "Inter_600SemiBold", color: minsPerApp === qt.mins ? "#FFFFFF" : "#0B0D14" }}>
+                      {qt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
             </View>
           </View>
 
-          <ScrollView scrollEventThrottle={16} decelerationRate="normal"  style={styles.selectAppsList} showsVerticalScrollIndicator={false}>
-            {POPULAR_APPS.map((app, i) => {
-              const isSel = selected.includes(app.name);
-              return (
-                <TouchableOpacity
-                  key={app.name}
-                  style={[
-                    styles.selectAppRow,
-                    i < POPULAR_APPS.length - 1 && { borderBottomWidth: 1, borderBottomColor: "#f0f0f0" },
-                  ]}
-                  onPress={() => toggle(app.name)}
-                  activeOpacity={0.7}
-                >
-                  <View style={[styles.selectAppIcon, isSel && { backgroundColor: "#111" }]}>
-                    <MaterialIcons name={app.icon} size={20} color={isSel ? "#fff" : "#555"} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.selectAppName}>{app.name}</Text>
-                    <Text style={styles.selectAppCat}>{app.category.toUpperCase()}</Text>
-                  </View>
-                  <View style={[styles.selectCheckbox, isSel && { backgroundColor: "#111", borderColor: "#111" }]}>
-                    {isSel && <MaterialIcons name="check" size={14} color="#fff" />}
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          {/* Apps List Module Card */}
+          <View style={{ backgroundColor: "#F6F6F7", borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6, flexShrink: 1 }}>
+            <ScrollView scrollEventThrottle={16} decelerationRate="normal" style={{ maxHeight: 280 }} showsVerticalScrollIndicator={false}>
+              {POPULAR_APPS.map((app, i) => {
+                const isSel = selected.includes(app.name);
+                return (
+                  <TouchableOpacity
+                    key={app.name}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      paddingVertical: 11,
+                      paddingHorizontal: 6,
+                      borderBottomWidth: i < POPULAR_APPS.length - 1 ? 1 : 0,
+                      borderBottomColor: "#E9E9EC",
+                    }}
+                    onPress={() => toggle(app.name)}
+                    activeOpacity={0.75}
+                  >
+                    <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: isSel ? "#0B0D14" : "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+                      <MaterialIcons name={app.icon} size={19} color={isSel ? "#FFFFFF" : "#0B0D14"} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14.5, fontFamily: "Inter_600SemiBold", color: "#0B0D14" }}>{app.name}</Text>
+                      <Text style={{ fontSize: 12, fontFamily: "Inter_400Regular", color: "#71717A", marginTop: 1 }}>{app.category}</Text>
+                    </View>
+                    <View
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 10,
+                        backgroundColor: isSel ? "#0B0D14" : "#FFFFFF",
+                        borderWidth: 1.2,
+                        borderColor: isSel ? "#0B0D14" : "#D4D4D8",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {isSel && <MaterialIcons name="check" size={15} color="#FFFFFF" />}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
 
-          <TouchableOpacity
-            style={[styles.logSubmitBtn, selected.length === 0 && { opacity: 0.4 }]}
-            disabled={selected.length === 0 || submitting}
-            onPress={handleSubmit}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.logSubmitBtnText}>
-              {submitting
-                ? "SAVING…"
-                : selected.length === 0
-                  ? "SELECT APPS"
-                  : `LOG ${selected.length} APP${selected.length > 1 ? "S" : ""}`}
-            </Text>
-          </TouchableOpacity>
+          {/* Bottom Split CTA Row */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 2 }}>
+            <TouchableOpacity
+              style={{
+                flex: 1,
+                height: 54,
+                borderRadius: 18,
+                backgroundColor: "#0B0D14",
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+                opacity: selected.length === 0 ? 0.4 : 1,
+              }}
+              disabled={selected.length === 0 || submitting}
+              onPress={handleSubmit}
+              activeOpacity={0.86}
+            >
+              <Text style={{ fontSize: 15, fontFamily: "Inter_600SemiBold", color: "#FFFFFF" }}>
+                {submitting
+                  ? "Saving..."
+                  : selected.length === 0
+                    ? "Select apps"
+                    : `Log ${selected.length} app${selected.length > 1 ? "s" : ""}`}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ width: 54, height: 54, borderRadius: 18, backgroundColor: "#F4F4F5", alignItems: "center", justifyContent: "center" }}
+              activeOpacity={0.8}
+              onPress={onClose}
+            >
+              <MaterialIcons name="close" size={20} color="#0B0D14" />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
     </Modal>

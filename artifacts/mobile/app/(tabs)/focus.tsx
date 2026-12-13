@@ -549,59 +549,129 @@ function CustomDurationScrollerModal({
   );
 }
 
-// ── App picker modal ───────────────────────────────────────────────────────────
+// ── App picker modal (Pure B&W Reference Bottom Sheet) ─────────────────────────
 function AppPickerModal({
   visible, blockedApps, availableApps, onToggle, onClose,
 }: {
   visible: boolean; blockedApps: string[]; availableApps: AppEntry[];
   onToggle: (name: string) => void; onClose: () => void;
 }) {
-  const colors = useColors();
   const insets = useSafeAreaInsets();
+  const blockedCount = availableApps.filter((a) => blockedApps.includes(a.name)).length;
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={onClose} />
-      <View style={[styles.modalSheet, { backgroundColor: colors.card, paddingBottom: insets.bottom + 16 }]}>
-        <View style={[styles.modalHandle, { backgroundColor: colors.surfaceContainerHighest }]} />
-        <View style={styles.modalHeader}>
-          <Text style={[styles.modalTitle, { color: colors.onSurface }]}>App Blocker</Text>
-          <TouchableOpacity onPress={onClose} hitSlop={12}>
-            <MaterialIcons name="close" size={22} color={colors.outline} />
+    <Modal visible={visible} animationType="slide" transparent statusBarTranslucent onRequestClose={onClose}>
+      <TouchableOpacity style={[styles.modalOverlay, { backgroundColor: "rgba(0,0,0,0.42)" }]} activeOpacity={1} onPress={onClose} />
+      <View
+        style={{
+          backgroundColor: "#FFFFFF",
+          borderTopLeftRadius: 32,
+          borderTopRightRadius: 32,
+          paddingHorizontal: 18,
+          paddingTop: 12,
+          paddingBottom: Math.max(22, insets.bottom + 14),
+          maxHeight: "76%",
+          gap: 12,
+          shadowColor: "#000000",
+          shadowOffset: { width: 0, height: -10 },
+          shadowOpacity: 0.14,
+          shadowRadius: 24,
+          elevation: 18,
+        }}
+      >
+        <View style={{ width: 38, height: 4, borderRadius: 2, backgroundColor: "#E4E4E7", alignSelf: "center", marginBottom: 4 }} />
+
+        {/* Header Summary Module Card */}
+        <View style={{ backgroundColor: "#F6F6F7", borderRadius: 20, padding: 14 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+              <MaterialIcons name="block" size={21} color="#0B0D14" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 16, fontFamily: "Inter_700Bold", color: "#0B0D14", letterSpacing: -0.2 }}>
+                App blocker
+              </Text>
+              <Text style={{ fontSize: 12.5, fontFamily: "Inter_400Regular", color: "#71717A", marginTop: 2 }}>
+                Most used apps ranked by screen time
+              </Text>
+            </View>
+            <View style={{ backgroundColor: "#FFFFFF", borderWidth: 1.2, borderColor: "#18181B", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 5 }}>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_600SemiBold", color: "#0B0D14" }}>
+                {blockedCount} / {availableApps.length}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Grouped Apps List Module Card */}
+        <View style={{ backgroundColor: "#F6F6F7", borderRadius: 20, paddingHorizontal: 12, paddingVertical: 6, flexShrink: 1 }}>
+          <ScrollView scrollEventThrottle={16} decelerationRate="normal" showsVerticalScrollIndicator={false}>
+            {availableApps.map((app, i) => {
+              const isBlocked = blockedApps.includes(app.name);
+              return (
+                <TouchableOpacity
+                  key={app.name}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                    paddingVertical: 11,
+                    paddingHorizontal: 6,
+                    borderBottomWidth: i < availableApps.length - 1 ? 1 : 0,
+                    borderBottomColor: "#E9E9EC",
+                  }}
+                  onPress={() => { Haptics.selectionAsync(); onToggle(app.name); }}
+                  activeOpacity={0.75}
+                >
+                  <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: isBlocked ? "#0B0D14" : "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+                    <MaterialIcons name={app.icon} size={18} color={isBlocked ? "#FFFFFF" : "#0B0D14"} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 14.5, fontFamily: "Inter_600SemiBold", color: "#0B0D14" }}>{app.name}</Text>
+                    <Text style={{ fontSize: 12, fontFamily: "Inter_400Regular", color: "#71717A", marginTop: 1 }}>
+                      {app.category}
+                      {app.dailyMinutes && app.dailyMinutes > 0 ? ` · ${fmtMinutes(app.dailyMinutes)} today` : ""}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 10,
+                      backgroundColor: isBlocked ? "#0B0D14" : "#FFFFFF",
+                      borderWidth: 1.2,
+                      borderColor: isBlocked ? "#0B0D14" : "#D4D4D8",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <MaterialIcons name={isBlocked ? "check" : "add"} size={15} color={isBlocked ? "#FFFFFF" : "#0B0D14"} />
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* Bottom Split CTA Row */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 2 }}>
+          <TouchableOpacity
+            style={{ flex: 1, height: 54, borderRadius: 18, backgroundColor: "#0B0D14", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }}
+            activeOpacity={0.86}
+            onPress={onClose}
+          >
+            <MaterialIcons name="check-circle" size={19} color="#FFFFFF" />
+            <Text style={{ fontSize: 15, fontFamily: "Inter_600SemiBold", color: "#FFFFFF" }}>
+              Save selection
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={{ width: 54, height: 54, borderRadius: 18, backgroundColor: "#F4F4F5", alignItems: "center", justifyContent: "center" }}
+            activeOpacity={0.8}
+            onPress={onClose}
+          >
+            <MaterialIcons name="close" size={20} color="#0B0D14" />
           </TouchableOpacity>
         </View>
-        <Text style={[styles.modalSub, { color: colors.outline }]}>
-          Top 7 installed apps on your phone ranked by screen time
-        </Text>
-        <ScrollView scrollEventThrottle={16} decelerationRate="normal"  style={{ marginTop: 12 }} showsVerticalScrollIndicator={false}>
-          {availableApps.map((app, i) => {
-            const isBlocked = blockedApps.includes(app.name);
-            return (
-              <TouchableOpacity
-                key={app.name}
-                style={[
-                  styles.appPickerRow,
-                  i < availableApps.length - 1 && { borderBottomWidth: 1, borderBottomColor: colors.surfaceContainerHigh },
-                ]}
-                onPress={() => { Haptics.selectionAsync(); onToggle(app.name); }}
-                activeOpacity={0.7}
-              >
-                <View style={[styles.appPickerIcon, { backgroundColor: isBlocked ? colors.primary : colors.surfaceContainerHigh }]}>
-                  <MaterialIcons name={app.icon} size={18} color={isBlocked ? "#fff" : colors.outline} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.appPickerName,     { color: colors.onSurface }]}>{app.name}</Text>
-                  <Text style={[styles.appPickerCategory, { color: colors.outline }]}>
-                    {app.category}
-                    {app.dailyMinutes && app.dailyMinutes > 0 ? ` · ${fmtMinutes(app.dailyMinutes)} today` : ""}
-                  </Text>
-                </View>
-                <View style={[styles.appPickerToggle, { backgroundColor: isBlocked ? colors.primary : colors.surfaceContainerHigh }]}>
-                  <MaterialIcons name={isBlocked ? "check" : "add"} size={14} color={isBlocked ? "#fff" : colors.outline} />
-                </View>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
       </View>
     </Modal>
   );

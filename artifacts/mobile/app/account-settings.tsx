@@ -346,47 +346,82 @@ export default function AccountSettingsScreen() {
         />
       </KeyboardAvoidingView>
 
-      {/* Gender Picker Bottom Sheet Modal */}
+      {/* Gender Picker Bottom Sheet Modal (Pure B&W Reference Style) */}
       <Modal
         visible={showGenderModal}
         transparent
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={() => setShowGenderModal(false)}
       >
         <View style={styles.modalBg}>
           <Pressable style={{ flex: 1 }} onPress={() => setShowGenderModal(false)} />
-          <View style={styles.sheetContent}>
+          <View style={[styles.sheetContent, { paddingBottom: Math.max(22, insets.bottom + 14) }]}>
             <View style={styles.sheetDragBar} />
-            <Text style={styles.sheetTitle}>Select Gender</Text>
 
-            {["Male", "Female", "Prefer not to say"].map((g) => (
+            <View style={styles.sheetModuleCard}>
+              <View style={styles.sheetModuleRow}>
+                <View style={styles.sheetSquareTile}>
+                  <MaterialIcons name="person-outline" size={21} color="#0B0D14" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sheetTitle}>Select gender</Text>
+                  <Text style={styles.sheetSub}>Used for your profile details</Text>
+                </View>
+                {gender ? (
+                  <View style={styles.sheetOutlinePill}>
+                    <Text style={styles.sheetOutlinePillText}>{gender}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+
+            <View style={styles.sheetModuleCard}>
+              {["Male", "Female", "Prefer not to say"].map((g, idx, arr) => {
+                const isSel = gender === g;
+                return (
+                  <TouchableOpacity
+                    key={g}
+                    style={[
+                      styles.sheetOption,
+                      isSel && { backgroundColor: "#FFFFFF" },
+                      idx < arr.length - 1 && !isSel && { borderBottomWidth: 1, borderBottomColor: "#E9E9EC" },
+                    ]}
+                    onPress={() => {
+                      setGender(g);
+                      setShowGenderModal(false);
+                      Haptics.selectionAsync();
+                    }}
+                  >
+                    <Text style={[styles.sheetOptionText, isSel && { fontFamily: "Inter_700Bold" }]}>
+                      {g}
+                    </Text>
+                    {isSel ? (
+                      <View style={styles.sheetCheckBadge}>
+                        <MaterialIcons name="check" size={14} color="#FFFFFF" />
+                      </View>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.sheetActionRow}>
               <TouchableOpacity
-                key={g}
-                style={[
-                  styles.sheetOption,
-                  gender === g && { backgroundColor: "#f3f3f3" }
-                ]}
-                onPress={() => {
-                  setGender(g);
-                  setShowGenderModal(false);
-                  Haptics.selectionAsync();
-                }}
+                style={styles.sheetPrimaryBtn}
+                activeOpacity={0.86}
+                onPress={() => setShowGenderModal(false)}
               >
-                <Text style={[styles.sheetOptionText, gender === g && { fontFamily: "Inter_700Bold" }]}>
-                  {g}
-                </Text>
-                {gender === g && (
-                  <MaterialIcons name="check" size={20} color="#000" />
-                )}
+                <Text style={styles.sheetPrimaryBtnText}>Done</Text>
               </TouchableOpacity>
-            ))}
-
-            <TouchableOpacity
-              style={styles.sheetCancelBtn}
-              onPress={() => setShowGenderModal(false)}
-            >
-              <Text style={styles.sheetCancelText}>Cancel</Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.sheetSecondarySquareBtn}
+                activeOpacity={0.8}
+                onPress={() => setShowGenderModal(false)}
+              >
+                <MaterialIcons name="close" size={20} color="#0B0D14" />
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -489,60 +524,123 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
-  // Bottom sheet modal styles
+  // Bottom sheet modal styles (Pure B&W Reference Design System)
   modalBg: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    backgroundColor: "rgba(0, 0, 0, 0.42)",
     justifyContent: "flex-end",
   },
   sheetContent: {
-    backgroundColor: "#fff",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 24,
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
+    paddingHorizontal: 18,
     paddingTop: 12,
-    paddingBottom: 40,
-    gap: 8,
+    paddingBottom: 28,
+    gap: 12,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.14,
+    shadowRadius: 24,
+    elevation: 18,
   },
   sheetDragBar: {
-    width: 40,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: "#e0e0e0",
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E4E4E7",
     alignSelf: "center",
-    marginBottom: 16,
+    marginBottom: 4,
+  },
+  sheetModuleCard: {
+    backgroundColor: "#F6F6F7",
+    borderRadius: 20,
+    padding: 14,
+  },
+  sheetModuleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  sheetSquareTile: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
   },
   sheetTitle: {
-    fontSize: 18,
+    fontSize: 16,
     fontFamily: "Inter_700Bold",
-    color: "#000",
-    marginBottom: 8,
+    color: "#0B0D14",
+    letterSpacing: -0.2,
+  },
+  sheetSub: {
+    fontSize: 12.5,
+    fontFamily: "Inter_400Regular",
+    color: "#71717A",
+    marginTop: 2,
+  },
+  sheetOutlinePill: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1.2,
+    borderColor: "#18181B",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  sheetOutlinePillText: {
+    fontSize: 12,
+    fontFamily: "Inter_600SemiBold",
+    color: "#0B0D14",
   },
   sheetOption: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 16,
+    paddingVertical: 14,
     paddingHorizontal: 12,
     borderRadius: 12,
   },
   sheetOptionText: {
-    fontSize: 16,
+    fontSize: 15,
     fontFamily: "Inter_500Medium",
-    color: "#000",
+    color: "#0B0D14",
   },
-  sheetCancelBtn: {
-    marginTop: 12,
-    height: 54,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#eee",
+  sheetCheckBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "#0B0D14",
     alignItems: "center",
     justifyContent: "center",
   },
-  sheetCancelText: {
-    fontSize: 16,
-    fontFamily: "Inter_700Bold",
-    color: "#888",
+  sheetActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 2,
+  },
+  sheetPrimaryBtn: {
+    flex: 1,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#0B0D14",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sheetPrimaryBtnText: {
+    fontSize: 15,
+    fontFamily: "Inter_600SemiBold",
+    color: "#FFFFFF",
+  },
+  sheetSecondarySquareBtn: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#F4F4F5",
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

@@ -36,21 +36,21 @@ const META: Record<PermissionKey, PermissionMeta> = {
   accessibility: {
     key: "accessibility",
     title: "Accessibility Service",
-    description: "Powers the live DoomScore mini-player & instant app blocking.",
+    description: "Live DoomScore mini-player & instant app blocking",
     icon: "accessibility-new",
     openFallback: openAccessibilitySettings,
   },
   overlay: {
     key: "overlay",
-    title: "Display Over Other Apps",
-    description: "Lets the floating Hadaf mini-player appear over social apps.",
+    title: "Display Over Apps",
+    description: "Floating Hadaf bar over social media apps",
     icon: "layers",
     openFallback: openOverlaySettings,
   },
   notificationListener: {
     key: "notificationListener",
     title: "Notification Blocker",
-    description: "Silences distracting notifications from blocked apps during sessions.",
+    description: "Silences alerts from blocked apps during sessions",
     icon: "notifications-off",
     openFallback: openNotificationListenerSettings,
   },
@@ -95,46 +95,53 @@ export default function PermissionBottomSheet({
   const refresh = useCallback(() => {
     const next = readCurrentPermissions();
     setGrantedMap(next);
-    setCheckingKey(null);
+    if (checkingKey && next[checkingKey]) {
+      setCheckingKey(null);
+      setFallbackNote(null);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    }
     return next;
-  }, []);
+  }, [checkingKey]);
 
   useEffect(() => {
-    if (!visible) return;
-    setFallbackNote(null);
+    if (!visible) {
+      setCheckingKey(null);
+      setFallbackNote(null);
+      return;
+    }
     refresh();
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") {
-        const next = refresh();
+        const next = readCurrentPermissions();
+        setGrantedMap(next);
+        setCheckingKey(null);
         if (items.every((k) => next[k])) {
+          setFallbackNote(null);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         }
       }
     });
     return () => sub.remove();
-  }, [visible, refresh, items]);
+  }, [visible, items, refresh]);
 
-  const allGranted = items.every((k) => grantedMap[k]);
+  const grantedCount = items.filter((k) => grantedMap[k]).length;
+  const allGranted = grantedCount === items.length;
+  const progressPct = items.length > 0 ? (grantedCount / items.length) * 100 : 100;
 
   const handlePressOk = (key: PermissionKey) => {
-    if (grantedMap[key] || checkingKey) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setCheckingKey(key);
     setFallbackNote(null);
+    setCheckingKey(key);
 
-    // Show our Hadaf loader briefly while verifying permission state;
-    // if Android requires manual toggle in System Settings, open the exact settings screen as fallback.
     setTimeout(() => {
-      const live = readCurrentPermissions();
-      setGrantedMap(live);
-      if (live[key]) {
+      const latest = readCurrentPermissions();
+      setGrantedMap(latest);
+      if (latest[key]) {
         setCheckingKey(null);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         return;
       }
-      setFallbackNote(
-        `Android requires enabling "${META[key].title}" manually in Settings. Returning here will auto-verify.`
-      );
+      setFallbackNote(`Enable "${META[key].title}" for Hadaf in Settings, then return.`);
       try {
         META[key].openFallback();
       } catch {}
@@ -147,66 +154,89 @@ export default function PermissionBottomSheet({
   if (!visible || Platform.OS !== "android") return null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: Math.max(24, insets.bottom + 16) }]}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 14) }]}>
           <View style={styles.handle} />
 
-          <View style={styles.headerRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>{title}</Text>
-              <Text style={styles.subtitle}>{subtitle}</Text>
+          {/* Module 1: Header Summary Card (reference top card style) */}
+          <View style={styles.moduleCard}>
+            <View style={styles.moduleTopRow}>
+              <View style={styles.squareTile}>
+                <MaterialIcons name="verified-user" size={22} color="#0B0D14" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sheetTitle} numberOfLines={1}>{title}</Text>
+                <Text style={styles.sheetSubtitle} numberOfLines={2}>{subtitle}</Text>
+              </View>
+              <View style={styles.outlinePill}>
+                <Text style={styles.outlinePillText}>
+                  {grantedCount} / {items.length}
+                </Text>
+              </View>
             </View>
-            <TouchableOpacity onPress={onClose} hitSlop={12} style={styles.closeBtn}>
-              <MaterialIcons name="close" size={20} color="#666" />
-            </TouchableOpacity>
+
+            {/* Monochrome progress track */}
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${Math.max(8, progressPct)}%` }]} />
+            </View>
           </View>
 
+          {/* Optional live Hadaf loader banner while checking */}
           {checkingKey ? (
-            <View style={styles.loaderBanner}>
+            <View style={styles.loaderCard}>
               <HadafInlineLoader message={`Enabling ${META[checkingKey].title}...`} compact light />
             </View>
           ) : null}
 
-          <View style={styles.list}>
-            {items.map((key) => {
+          {/* Module 2: Grouped Permission Rows Card */}
+          <View style={styles.moduleCard}>
+            {items.map((key, idx) => {
               const meta = META[key];
               const isGranted = grantedMap[key];
               const isBusy = checkingKey === key;
 
               return (
-                <View key={key} style={[styles.row, isGranted && styles.rowGranted]}>
-                  <View style={[styles.iconBox, isGranted && styles.iconBoxGranted]}>
+                <View
+                  key={key}
+                  style={[
+                    styles.permRow,
+                    idx < items.length - 1 && styles.permRowDivider,
+                  ]}
+                >
+                  <View style={styles.smallSquareTile}>
                     <MaterialIcons
                       name={isGranted ? "check" : meta.icon}
-                      size={20}
-                      color={isGranted ? "#16a34a" : "#111"}
+                      size={19}
+                      color={isGranted ? "#16A34A" : "#0B0D14"}
                     />
                   </View>
+
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={styles.rowTitle}>{meta.title}</Text>
                     <Text style={styles.rowDesc}>{meta.description}</Text>
                   </View>
+
                   <TouchableOpacity
-                    activeOpacity={0.85}
+                    activeOpacity={0.82}
                     disabled={isGranted || Boolean(checkingKey)}
                     onPress={() => handlePressOk(key)}
                     style={[
-                      styles.okBtn,
-                      isGranted && styles.okBtnGranted,
+                      styles.okPill,
+                      isGranted && styles.okPillGranted,
                       isBusy && { opacity: 0.7 },
                     ]}
                   >
                     {isBusy ? (
-                      <ActivityIndicator size="small" color="#fff" />
+                      <ActivityIndicator size="small" color="#0B0D14" />
                     ) : isGranted ? (
-                      <View style={styles.okTickRow}>
-                        <MaterialIcons name="check" size={16} color="#fff" />
-                        <Text style={styles.okBtnText}>OK</Text>
+                      <View style={styles.tickRow}>
+                        <MaterialIcons name="check" size={14} color="#FFFFFF" />
+                        <Text style={styles.okPillTextGranted}>OK</Text>
                       </View>
                     ) : (
-                      <Text style={styles.okBtnText}>OK</Text>
+                      <Text style={styles.okPillText}>OK</Text>
                     )}
                   </TouchableOpacity>
                 </View>
@@ -214,45 +244,53 @@ export default function PermissionBottomSheet({
             })}
           </View>
 
-          {fallbackNote ? <Text style={styles.fallbackNote}>{fallbackNote}</Text> : null}
-
-          {blocking && !allGranted ? (
-            <Text style={styles.gateNote}>
-              Enable the required permission(s) above to unlock this feature.
+          {fallbackNote ? (
+            <Text style={styles.helperNote}>{fallbackNote}</Text>
+          ) : blocking && !allGranted ? (
+            <Text style={styles.helperNote}>
+              Enable the required permissions above to continue.
             </Text>
           ) : null}
 
-          <TouchableOpacity
-            activeOpacity={0.88}
-            onPress={() => {
-              if (allGranted) {
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                onClose();
-                onAllGranted?.();
-              } else {
-                const nextPending = items.find((k) => !grantedMap[k]);
-                if (nextPending) handlePressOk(nextPending);
-              }
-            }}
-            style={[styles.primaryBtn, allGranted && styles.primaryBtnGranted]}
-          >
-            {allGranted ? (
-              <View style={styles.okTickRow}>
-                <MaterialIcons name="check-circle" size={18} color="#fff" />
-                <Text style={styles.primaryBtnText}>ALL ENABLED · CONTINUE</Text>
-              </View>
-            ) : (
+          {/* Signature Bottom Action Row: Primary Obsidian CTA + Right Square Button */}
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              activeOpacity={0.88}
+              onPress={() => {
+                if (allGranted) {
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  onClose();
+                  onAllGranted?.();
+                } else {
+                  const nextPending = items.find((k) => !grantedMap[k]);
+                  if (nextPending) handlePressOk(nextPending);
+                }
+              }}
+              style={[styles.primaryBtn, allGranted && styles.primaryBtnGranted]}
+            >
+              <MaterialIcons
+                name={allGranted ? "check-circle" : "shield"}
+                size={19}
+                color="#FFFFFF"
+              />
               <Text style={styles.primaryBtnText}>
-                {items.length === 1 ? "OK, ENABLE NOW" : "ENABLE REQUIRED PERMISSIONS"}
+                {allGranted
+                  ? "Continue"
+                  : items.length === 1
+                    ? "Enable permission"
+                    : "Enable permissions"}
               </Text>
-            )}
-          </TouchableOpacity>
-
-          {!allGranted && !blocking ? (
-            <TouchableOpacity onPress={onClose} style={styles.laterBtn}>
-              <Text style={styles.laterText}>Not now</Text>
             </TouchableOpacity>
-          ) : null}
+
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={onClose}
+              style={styles.secondarySquareBtn}
+              accessibilityLabel="Close"
+            >
+              <MaterialIcons name="close" size={20} color="#0B0D14" />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
     </Modal>
@@ -263,163 +301,192 @@ const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,0.55)",
+    backgroundColor: "rgba(0, 0, 0, 0.42)",
   },
   sheet: {
-    backgroundColor: "#ffffff",
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    paddingHorizontal: 20,
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
+    paddingHorizontal: 18,
     paddingTop: 12,
-    gap: 14,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: -8 },
-    shadowOpacity: 0.18,
-    shadowRadius: 20,
-    elevation: 14,
+    gap: 12,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.14,
+    shadowRadius: 24,
+    elevation: 18,
   },
   handle: {
-    width: 40,
+    width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "#d4d4d8",
+    backgroundColor: "#E4E4E7",
     alignSelf: "center",
     marginBottom: 4,
   },
-  headerRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
+  moduleCard: {
+    backgroundColor: "#F6F6F7",
+    borderRadius: 20,
+    padding: 14,
     gap: 12,
   },
-  title: {
-    fontSize: 18,
-    fontFamily: "Inter_700Bold",
-    color: "#09090b",
-    letterSpacing: -0.3,
+  moduleTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
   },
-  subtitle: {
+  squareTile: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 1,
+  },
+  smallSquareTile: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sheetTitle: {
+    fontSize: 16,
+    fontFamily: "Inter_700Bold",
+    color: "#0B0D14",
+    letterSpacing: -0.2,
+  },
+  sheetSubtitle: {
     fontSize: 12.5,
     fontFamily: "Inter_400Regular",
-    color: "#52525b",
-    marginTop: 4,
-    lineHeight: 18,
+    color: "#71717A",
+    marginTop: 2,
+    lineHeight: 17,
   },
-  closeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: "#f4f4f5",
-    alignItems: "center",
-    justifyContent: "center",
+  outlinePill: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1.2,
+    borderColor: "#18181B",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
-  loaderBanner: {
-    backgroundColor: "#fafafa",
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#e4e4e7",
+  outlinePillText: {
+    fontSize: 12,
+    fontFamily: "Inter_600SemiBold",
+    color: "#0B0D14",
   },
-  list: {
-    gap: 10,
+  progressTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "#FFFFFF",
+    overflow: "hidden",
   },
-  row: {
+  progressFill: {
+    height: "100%",
+    borderRadius: 3,
+    backgroundColor: "#0B0D14",
+  },
+  loaderCard: {
+    backgroundColor: "#F6F6F7",
+    borderRadius: 20,
+    paddingVertical: 4,
+  },
+  permRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    padding: 13,
-    borderRadius: 16,
-    backgroundColor: "#f8fafc",
-    borderWidth: 1,
-    borderColor: "#e4e4e7",
+    paddingVertical: 4,
   },
-  rowGranted: {
-    backgroundColor: "#f0fdf4",
-    borderColor: "#bbf7d0",
-  },
-  iconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: "#e4e4e7",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  iconBoxGranted: {
-    backgroundColor: "#dcfce7",
+  permRowDivider: {
+    borderBottomWidth: 1,
+    borderBottomColor: "#E9E9EC",
+    paddingBottom: 12,
   },
   rowTitle: {
-    fontSize: 13.5,
-    fontFamily: "Inter_700Bold",
-    color: "#09090b",
+    fontSize: 14,
+    fontFamily: "Inter_600SemiBold",
+    color: "#0B0D14",
   },
   rowDesc: {
-    fontSize: 11.5,
-    fontFamily: "Inter_400Regular",
-    color: "#64748b",
-    lineHeight: 15,
-  },
-  okBtn: {
-    minWidth: 58,
-    height: 36,
-    borderRadius: 12,
-    backgroundColor: "#09090b",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 12,
-  },
-  okBtnGranted: {
-    backgroundColor: "#16a34a",
-  },
-  okTickRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  okBtnText: {
     fontSize: 12,
-    fontFamily: "Inter_700Bold",
-    color: "#ffffff",
-    letterSpacing: 0.4,
-  },
-  fallbackNote: {
-    fontSize: 11.5,
-    fontFamily: "Inter_500Medium",
-    color: "#b45309",
-    backgroundColor: "#fffbeb",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
+    fontFamily: "Inter_400Regular",
+    color: "#71717A",
     lineHeight: 16,
   },
-  gateNote: {
-    fontSize: 11.5,
-    fontFamily: "Inter_600SemiBold",
-    color: "#dc2626",
-    textAlign: "center",
-  },
-  primaryBtn: {
-    height: 50,
-    borderRadius: 16,
-    backgroundColor: "#09090b",
+  okPill: {
+    minWidth: 56,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1.2,
+    borderColor: "#18181B",
     alignItems: "center",
     justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  okPillGranted: {
+    backgroundColor: "#16A34A",
+    borderColor: "#16A34A",
+  },
+  tickRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  okPillText: {
+    fontSize: 12.5,
+    fontFamily: "Inter_700Bold",
+    color: "#0B0D14",
+  },
+  okPillTextGranted: {
+    fontSize: 12.5,
+    fontFamily: "Inter_700Bold",
+    color: "#FFFFFF",
+  },
+  helperNote: {
+    fontSize: 12,
+    fontFamily: "Inter_500Medium",
+    color: "#52525B",
+    textAlign: "center",
+    paddingHorizontal: 8,
+  },
+  actionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
     marginTop: 2,
   },
+  primaryBtn: {
+    flex: 1,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#0B0D14",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
   primaryBtnGranted: {
-    backgroundColor: "#16a34a",
+    backgroundColor: "#16A34A",
   },
   primaryBtnText: {
-    fontSize: 13,
-    fontFamily: "Inter_700Bold",
-    color: "#ffffff",
-    letterSpacing: 0.8,
+    fontSize: 15,
+    fontFamily: "Inter_600SemiBold",
+    color: "#FFFFFF",
   },
-  laterBtn: {
+  secondarySquareBtn: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#F4F4F5",
     alignItems: "center",
-    paddingVertical: 6,
-  },
-  laterText: {
-    fontSize: 13,
-    fontFamily: "Inter_500Medium",
-    color: "#71717a",
+    justifyContent: "center",
   },
 });

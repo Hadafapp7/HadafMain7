@@ -638,61 +638,70 @@ export default function SignInScreen() {
           speed={1.9}
         />
 
-        {/* Uber/Swiggy bottom sheet suggestion */}
+        {/* SIM Phone Number Hint Bottom Sheet (Pure B&W Reference Style) */}
         <Modal
           visible={showBottomPrompt}
           transparent
           animationType="slide"
+          statusBarTranslucent
           onRequestClose={() => setShowBottomPrompt(false)}
         >
           <View style={styles.promptBackground}>
             <Pressable style={{ flex: 1 }} onPress={() => setShowBottomPrompt(false)} />
-            <View style={[styles.promptSheet, { backgroundColor: colors.card }]}>
+            <View style={[styles.promptSheet, { paddingBottom: Math.max(22, insets.bottom + 14) }]}>
               <View style={styles.dragIndicator} />
-              
-              <Text style={[styles.promptTitle, { color: colors.foreground }]}>
-                Choose phone number to log in
-              </Text>
-              <Text style={[styles.promptSubtitle, { color: colors.mutedForeground }]}>
-                Confirm your SIM card number or choose another number manually.
-              </Text>
 
-              {/* Confirm Suggestion Row */}
+              {/* Module 1: Header Summary */}
+              <View style={styles.bwModuleCard}>
+                <View style={styles.bwModuleRow}>
+                  <View style={styles.bwSquareTile}>
+                    <MaterialCommunityIcons name="sim" size={22} color="#0B0D14" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bwTitle}>Sign in with SIM</Text>
+                    <Text style={styles.bwSubtitle}>Detected on this device</Text>
+                  </View>
+                  <View style={styles.bwOutlinePill}>
+                    <Text style={styles.bwOutlinePillText}>SIM 1</Text>
+                  </View>
+                </View>
+              </View>
+
+              {/* Module 2: Detected Phone Number */}
               <TouchableOpacity
-                style={[styles.phoneRow, { borderColor: colors.border }]}
+                style={styles.bwModuleCard}
+                activeOpacity={0.82}
                 onPress={handlePromptSelect}
               >
-                <View style={[styles.phoneIconWrap, { backgroundColor: colors.primary + "15" }]}>
-                  <MaterialCommunityIcons name="phone" size={24} color={colors.primary} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.phoneNumberTextSuggestion, { color: colors.foreground }]}>
-                    {suggestedPhone}
-                  </Text>
-                  <Text style={[styles.phoneSubtext, { color: colors.mutedForeground }]}>
-                    Primary SIM card
-                  </Text>
+                <View style={styles.bwModuleRow}>
+                  <View style={styles.bwSquareTile}>
+                    <MaterialCommunityIcons name="phone" size={20} color="#0B0D14" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bwTitle}>{suggestedPhone}</Text>
+                    <Text style={styles.bwSubtitle}>Primary mobile number</Text>
+                  </View>
+                  <MaterialCommunityIcons name="chevron-right" size={20} color="#71717A" />
                 </View>
               </TouchableOpacity>
 
-              {/* Option buttons */}
-              <View style={styles.buttonGroup}>
+              {/* Split Bottom Action Row */}
+              <View style={styles.bwActionRow}>
                 <TouchableOpacity
-                  style={[styles.promptBtn, { backgroundColor: colors.primary }]}
+                  style={styles.bwPrimaryBtn}
+                  activeOpacity={0.86}
                   onPress={handlePromptSelect}
                 >
-                  <Text style={[styles.promptBtnText, { color: colors.primaryForeground }]}>
-                    Continue with {suggestedPhone}
-                  </Text>
+                  <MaterialCommunityIcons name="check-circle-outline" size={19} color="#FFFFFF" />
+                  <Text style={styles.bwPrimaryBtnText}>Continue with number</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={[styles.promptBtnSecondary, { borderColor: colors.border }]}
+                  style={styles.bwSecondarySquareBtn}
+                  activeOpacity={0.8}
                   onPress={handleUseAnotherNumber}
                 >
-                  <Text style={[styles.promptBtnTextSecondary, { color: colors.foreground }]}>
-                    Enter another phone number
-                  </Text>
+                  <MaterialCommunityIcons name="dialpad" size={20} color="#0B0D14" />
                 </TouchableOpacity>
               </View>
             </View>
@@ -753,42 +762,69 @@ export default function SignInScreen() {
                 visible={showCountryPicker}
                 transparent
                 animationType="slide"
+                statusBarTranslucent
                 onRequestClose={() => setShowCountryPicker(false)}
               >
                 <View style={styles.promptBackground}>
                   <Pressable style={{ flex: 1 }} onPress={() => setShowCountryPicker(false)} />
-                  <View style={[styles.promptSheet, { backgroundColor: colors.card, maxHeight: "70%" }]}>
+                  <View style={[styles.promptSheet, { maxHeight: "74%", paddingBottom: Math.max(22, insets.bottom + 14) }]}>
                     <View style={styles.dragIndicator} />
-                    <Text style={[styles.promptTitle, { color: colors.foreground, marginBottom: 8 }]}>
-                      Select Country
-                    </Text>
-                    <ScrollView showsVerticalScrollIndicator={false}>
-                      {COUNTRY_OPTIONS.map((c) => {
-                        const isSel = c.code === selectedCountry.code;
-                        return (
-                          <TouchableOpacity
-                            key={c.code}
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              paddingVertical: 13,
-                              paddingHorizontal: 12,
-                              borderRadius: 12,
-                              backgroundColor: isSel ? colors.primary + "12" : "transparent",
-                            }}
-                            onPress={() => handleSelectCountry(c)}
-                          >
-                            <Text style={{ fontSize: 15, fontFamily: isSel ? "Inter_700Bold" : "Inter_500Medium", color: colors.foreground }}>
-                              {c.flag}  {c.name}
-                            </Text>
-                            <Text style={{ fontSize: 13, fontFamily: "Inter_600SemiBold", color: colors.mutedForeground }}>
-                              {c.dialCode}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </ScrollView>
+                    <View style={styles.bwModuleCard}>
+                      <View style={styles.bwModuleRow}>
+                        <View style={styles.bwSquareTile}>
+                          <MaterialCommunityIcons name="earth" size={21} color="#0B0D14" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.bwTitle}>Select country</Text>
+                          <Text style={styles.bwSubtitle}>Dial code &amp; regional pricing</Text>
+                        </View>
+                        <View style={styles.bwOutlinePill}>
+                          <Text style={styles.bwOutlinePillText}>{selectedCountry.dialCode}</Text>
+                        </View>
+                      </View>
+                    </View>
+                    <View style={[styles.bwModuleCard, { flexShrink: 1, paddingVertical: 8 }]}>
+                      <ScrollView showsVerticalScrollIndicator={false}>
+                        {COUNTRY_OPTIONS.map((c, idx) => {
+                          const isSel = c.code === selectedCountry.code;
+                          return (
+                            <TouchableOpacity
+                              key={c.code}
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                paddingVertical: 12,
+                                paddingHorizontal: 10,
+                                borderRadius: 12,
+                                backgroundColor: isSel ? "#FFFFFF" : "transparent",
+                                borderBottomWidth: idx < COUNTRY_OPTIONS.length - 1 && !isSel ? 1 : 0,
+                                borderBottomColor: "#E9E9EC",
+                              }}
+                              onPress={() => handleSelectCountry(c)}
+                            >
+                              <Text style={{ fontSize: 14.5, fontFamily: isSel ? "Inter_700Bold" : "Inter_500Medium", color: "#0B0D14" }}>
+                                {c.flag}  {c.name}
+                              </Text>
+                              <View style={isSel ? styles.bwOutlinePill : undefined}>
+                                <Text style={{ fontSize: 12.5, fontFamily: "Inter_600SemiBold", color: isSel ? "#0B0D14" : "#71717A" }}>
+                                  {c.dialCode}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                    <View style={styles.bwActionRow}>
+                      <TouchableOpacity
+                        style={styles.bwPrimaryBtn}
+                        activeOpacity={0.86}
+                        onPress={() => setShowCountryPicker(false)}
+                      >
+                        <Text style={styles.bwPrimaryBtnText}>Done</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </View>
               </Modal>
@@ -1069,79 +1105,90 @@ export default function SignInScreen() {
           insideKeyboardAvoiding
         />
 
-        {/* Point 6: Bottom-Sheet Location Access Prompt to Auto-Detect Country & Sync Live Location */}
+        {/* Location Access Bottom Sheet (Pure B&W Reference Style) */}
         <Modal
           visible={showLocationSheet}
           transparent
           animationType="slide"
+          statusBarTranslucent
           onRequestClose={() => {
             AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
             setShowLocationSheet(false);
           }}
         >
           <Pressable
-            style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" }}
+            style={styles.promptBackground}
             onPress={() => {
               AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
               setShowLocationSheet(false);
             }}
           >
             <Pressable
-              style={{
-                backgroundColor: "#FFFFFF",
-                borderTopLeftRadius: 28,
-                borderTopRightRadius: 28,
-                paddingHorizontal: 24,
-                paddingTop: 14,
-                paddingBottom: Math.max(24, insets.bottom + 16),
-                alignItems: "center",
-                gap: 10,
-              }}
+              style={[styles.promptSheet, { paddingBottom: Math.max(22, insets.bottom + 14) }]}
               onPress={(e) => e.stopPropagation()}
             >
-              <View style={{ width: 40, height: 4, borderRadius: 2, backgroundColor: "#E4E4E7", marginBottom: 6 }} />
-              <View style={{ width: 50, height: 50, borderRadius: 25, backgroundColor: "#0A0A0A", alignItems: "center", justifyContent: "center" }}>
-                <MaterialCommunityIcons name="map-marker-radius" size={26} color="#FFFFFF" />
+              <View style={styles.dragIndicator} />
+
+              {/* Module 1: Header Summary */}
+              <View style={styles.bwModuleCard}>
+                <View style={styles.bwModuleRow}>
+                  <View style={styles.bwSquareTile}>
+                    <MaterialCommunityIcons name="map-marker-radius" size={22} color="#0B0D14" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bwTitle}>Auto-detect country</Text>
+                    <Text style={styles.bwSubtitle}>Fills dial code &amp; regional pricing</Text>
+                  </View>
+                  <View style={styles.bwOutlinePill}>
+                    <Text style={styles.bwOutlinePillText}>GPS</Text>
+                  </View>
+                </View>
               </View>
-              <Text style={{ fontSize: 19, fontFamily: "Inter_700Bold", color: "#0A0A0A", textAlign: "center" }}>
-                Auto-Detect Your Country
-              </Text>
-              <Text style={{ fontSize: 13, fontFamily: "Inter_500Medium", color: "#71717A", textAlign: "center", lineHeight: 19 }}>
-                Allow location access so Hadaf can automatically fill your country code, regional pricing, and keep your account synced.
-              </Text>
-              <TouchableOpacity
-                style={{
-                  width: "100%",
-                  height: 50,
-                  borderRadius: 999,
-                  backgroundColor: "#0A0A0A",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  marginTop: 6,
-                }}
-                activeOpacity={0.85}
-                disabled={locatingCountry}
-                onPress={handleAllowLocationForCountry}
-              >
-                {locatingCountry ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={{ color: "#FFFFFF", fontSize: 13, fontFamily: "Inter_700Bold", letterSpacing: 1 }}>
-                    ALLOW LOCATION ACCESS
-                  </Text>
-                )}
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={{ paddingVertical: 8 }}
-                onPress={() => {
-                  AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
-                  setShowLocationSheet(false);
-                }}
-              >
-                <Text style={{ color: "#71717A", fontSize: 13, fontFamily: "Inter_600SemiBold" }}>
-                  Choose Country Manually
-                </Text>
-              </TouchableOpacity>
+
+              {/* Module 2: Context Card */}
+              <View style={styles.bwModuleCard}>
+                <View style={styles.bwModuleRow}>
+                  <View style={styles.bwSquareTile}>
+                    <MaterialCommunityIcons name="shield-check-outline" size={20} color="#0B0D14" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bwRowTitle}>Location sync</Text>
+                    <Text style={styles.bwSubtitle}>
+                      Used only for country detection and account sync.
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              {/* Split Bottom CTA Row */}
+              <View style={styles.bwActionRow}>
+                <TouchableOpacity
+                  style={styles.bwPrimaryBtn}
+                  activeOpacity={0.86}
+                  disabled={locatingCountry}
+                  onPress={handleAllowLocationForCountry}
+                >
+                  {locatingCountry ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <MaterialCommunityIcons name="crosshairs-gps" size={19} color="#FFFFFF" />
+                      <Text style={styles.bwPrimaryBtnText}>Allow location</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.bwSecondarySquareBtn}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    AsyncStorage.setItem("@hadaf/location_prompt_seen_v1", "1").catch(() => {});
+                    setShowLocationSheet(false);
+                  }}
+                >
+                  <MaterialCommunityIcons name="close" size={20} color="#0B0D14" />
+                </TouchableOpacity>
+              </View>
             </Pressable>
           </Pressable>
         </Modal>
@@ -1336,83 +1383,110 @@ const styles = StyleSheet.create({
     color: "#ffffff",
     marginTop: 24,
   },
-  // Bottom prompt modal
+  // Bottom prompt modal (Pure B&W Reference Design System)
   promptBackground: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
+    backgroundColor: "rgba(0, 0, 0, 0.42)",
     justifyContent: "flex-end",
   },
   promptSheet: {
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    paddingHorizontal: 24,
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
+    paddingHorizontal: 18,
     paddingTop: 12,
-    paddingBottom: 48,
-    gap: 20,
+    paddingBottom: 28,
+    gap: 12,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.14,
+    shadowRadius: 24,
+    elevation: 18,
   },
   dragIndicator: {
-    width: 44,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: "rgba(128,128,128,0.25)",
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E4E4E7",
     alignSelf: "center",
-    marginBottom: 8,
+    marginBottom: 4,
   },
-  promptTitle: {
-    fontSize: 20,
-    fontFamily: "Inter_700Bold",
+  bwModuleCard: {
+    backgroundColor: "#F6F6F7",
+    borderRadius: 20,
+    padding: 14,
   },
-  promptSubtitle: {
-    fontSize: 14,
-    fontFamily: "Inter_400Regular",
-    lineHeight: 20,
-  },
-  phoneRow: {
+  bwModuleRow: {
     flexDirection: "row",
     alignItems: "center",
-    borderWidth: 1,
-    borderRadius: 20,
-    padding: 16,
-    gap: 16,
-  },
-  phoneIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  phoneNumberTextSuggestion: {
-    fontSize: 18,
-    fontFamily: "Inter_600SemiBold",
-  },
-  phoneSubtext: {
-    fontSize: 13,
-    fontFamily: "Inter_400Regular",
-    marginTop: 2,
-  },
-  buttonGroup: {
     gap: 12,
   },
-  promptBtn: {
-    height: 56,
-    borderRadius: 18,
+  bwSquareTile: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
   },
-  promptBtnText: {
+  bwTitle: {
     fontSize: 16,
-    fontFamily: "Inter_600SemiBold",
+    fontFamily: "Inter_700Bold",
+    color: "#0B0D14",
+    letterSpacing: -0.2,
   },
-  promptBtnSecondary: {
-    height: 56,
+  bwRowTitle: {
+    fontSize: 14.5,
+    fontFamily: "Inter_600SemiBold",
+    color: "#0B0D14",
+  },
+  bwSubtitle: {
+    fontSize: 12.5,
+    fontFamily: "Inter_400Regular",
+    color: "#71717A",
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  bwOutlinePill: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1.2,
+    borderColor: "#18181B",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  bwOutlinePillText: {
+    fontSize: 12,
+    fontFamily: "Inter_600SemiBold",
+    color: "#0B0D14",
+  },
+  bwActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 2,
+  },
+  bwPrimaryBtn: {
+    flex: 1,
+    height: 54,
     borderRadius: 18,
-    borderWidth: 1.5,
+    backgroundColor: "#0B0D14",
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    gap: 8,
   },
-  promptBtnTextSecondary: {
-    fontSize: 16,
+  bwPrimaryBtnText: {
+    fontSize: 15,
     fontFamily: "Inter_600SemiBold",
+    color: "#FFFFFF",
+  },
+  bwSecondarySquareBtn: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: "#F4F4F5",
+    alignItems: "center",
+    justifyContent: "center",
   },
 });
