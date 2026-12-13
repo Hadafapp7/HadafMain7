@@ -173,6 +173,51 @@ export async function stopNativeSession(): Promise<void> {
 }
 
 /**
+ * Start a dedicated Goal Session blocker (strictly separate from Focus Session!).
+ */
+export async function startNativeGoalSession(
+  identifiers: string[],
+  durationMinutes: number,
+  goalTitle: string
+): Promise<void> {
+  if (!isNative || !AppBlockerNative) return;
+  try {
+    if (isAndroid && typeof AppBlockerNative.startGoalSession === "function") {
+      AppBlockerNative.startGoalSession(identifiers, durationMinutes, goalTitle || "Goal Session");
+    } else if (isIOS) {
+      await AppBlockerNative.startSession(identifiers, durationMinutes);
+    }
+  } catch (e) {
+    console.warn("[HadafNative] startGoalSession failed:", e);
+  }
+}
+
+export async function stopNativeGoalSession(): Promise<void> {
+  if (!isNative || !AppBlockerNative) return;
+  try {
+    if (isAndroid && typeof AppBlockerNative.stopGoalSession === "function") {
+      AppBlockerNative.stopGoalSession();
+    } else if (isIOS) {
+      await AppBlockerNative.stopSession();
+    }
+  } catch (e) {
+    console.warn("[HadafNative] stopGoalSession failed:", e);
+  }
+}
+
+export function isNativeGoalSessionActive(): boolean {
+  if (!isNative || !AppBlockerNative) return false;
+  try {
+    if (typeof AppBlockerNative.isGoalSessionActive === "function") {
+      return Boolean(AppBlockerNative.isGoalSessionActive());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Returns true if a native focus session is currently active.
  */
 export function isNativeSessionActive(): boolean {
@@ -543,6 +588,15 @@ export function syncInitialNativeDoomScore(score: number): void {
   }
   try {
     AppBlockerNative.syncInitialDoomScore(Math.max(0, Math.min(100, Math.round(score))));
+  } catch {}
+}
+
+export function resetNativeDoomScoreForNewUser(): void {
+  if (!isNative || !AppBlockerNative || typeof AppBlockerNative.resetDoomScoreForNewUser !== "function") {
+    return;
+  }
+  try {
+    AppBlockerNative.resetDoomScoreForNewUser();
   } catch {}
 }
 

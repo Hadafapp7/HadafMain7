@@ -92,12 +92,20 @@ class HadafNotificationListenerService : NotificationListenerService() {
       if (penaltyPkgs != null && penaltyPkgs.contains(pkg)) return true
     }
 
-    // 2. Active Focus / Goal Session
+    // 2. Active Focus Session
     val sessionActive = prefs.getBoolean(AppBlockerModule.KEY_ACTIVE, false)
     val sessionEnd = prefs.getLong(AppBlockerModule.KEY_SESSION_END, 0L)
     if (sessionActive && now < sessionEnd) {
       val blockedPkgs = prefs.getStringSet(AppBlockerModule.KEY_BLOCKED, emptySet())
       if (blockedPkgs != null && blockedPkgs.contains(pkg)) return true
+    }
+
+    // 2b. Active Goal Session
+    val goalActive = prefs.getBoolean(AppBlockerModule.KEY_GOAL_ACTIVE, false)
+    val goalEnd = prefs.getLong(AppBlockerModule.KEY_GOAL_END, 0L)
+    if (goalActive && now < goalEnd) {
+      val goalPkgs = prefs.getStringSet(AppBlockerModule.KEY_GOAL_BLOCKED, emptySet())
+      if (goalPkgs != null && goalPkgs.contains(pkg)) return true
     }
 
     // 3. Scheduled Goal Windows

@@ -42,12 +42,13 @@ import { syncGuiltNotifications } from "@/lib/guiltNotifications";
 import {
   getPermissionStatus,
   isNativeAppBlockerSupported,
-  isNativeSessionActive,
+  isNativeGoalSessionActive,
   openAccessibilitySettings,
   recordForfeitAndStartPenalty,
   stopNativeCompletionAlarm,
-  stopNativeSession,
+  stopNativeGoalSession,
 } from "../../modules/hadaf-native/src";
+import { CardSkeleton } from "@/components/CardSkeletonLoader";
 import Animated, {
   FadeInDown,
   FadeOut,
@@ -985,7 +986,7 @@ function ActiveGoalTimerCard({
       <View style={styles.activeTimerTopRow}>
         <View style={styles.activeTimerLiveBadge}>
           <View style={styles.activeTimerPulseDot} />
-          <Text style={styles.activeTimerLiveText}>GOAL IN PROGRESS</Text>
+          <Text style={styles.activeTimerLiveText}>GOAL SESSION</Text>
         </View>
         <View
           style={[
@@ -1482,10 +1483,10 @@ export default function GoalsScreen() {
         setActiveGoalSession(nextState);
         prevActiveGoalRef.current = { goal: found.goal, windowId: found.window.id };
 
-        // Enforce native app blocking directly & continuously during the active goal window (Point 4)
+        // Enforce dedicated Goal Session native app blocking (NEVER mixes with Focus Session!)
         if (found.goal.blockApps !== false) {
           const remMins = Math.max(1, Math.ceil(found.remainingSeconds / 60));
-          if (enforcedWindowIdRef.current !== found.window.id || !isNativeSessionActive()) {
+          if (enforcedWindowIdRef.current !== found.window.id || !isNativeGoalSessionActive()) {
             enforcedWindowIdRef.current = found.window.id;
             void enforceActiveGoalBlockingNow(found.goal, remMins);
             void syncGoalAutomation(goals, true);
@@ -1518,19 +1519,19 @@ export default function GoalsScreen() {
             promptedWindowIdsRef.current.add(prev.windowId);
             try {
               dismissNativeNotification();
-              void stopNativeSession();
+              void stopNativeGoalSession();
             } catch {}
             // Play default system alarm sound on goal duration completion
             try {
               playNativeCompletionAlarm(
-                "Goal Duration Complete ⏰",
-                `Time is up for "${latestGoal.title}". Verify honestly if you completed it!`
+                "Goal Session Complete 🎯",
+                `Your Goal Session "${latestGoal.title}" finished and has been marked completed!`
               );
             } catch {}
             Vibration.vibrate([0, 600, 200, 600, 200, 600, 200, 1000]);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-            // Pop up strict honesty & regret modal
-            setVerifyingGoal(latestGoal);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            // Automatically mark Goal Session as completed when its duration finishes!
+            void handleConfirmTrulyDone(latestGoal);
           }
         }
         prevActiveGoalRef.current = null;
@@ -1538,7 +1539,7 @@ export default function GoalsScreen() {
           if (cur) {
             try {
               dismissNativeNotification();
-              void stopNativeSession();
+              void stopNativeGoalSession();
             } catch {}
           }
           return null;
@@ -1707,7 +1708,7 @@ export default function GoalsScreen() {
       try {
         dismissNativeNotification();
         stopNativeCompletionAlarm();
-        void stopNativeSession();
+        void stopNativeGoalSession();
       } catch {}
       prevActiveGoalRef.current = null;
       setActiveGoalSession(null);
@@ -1908,7 +1909,7 @@ export default function GoalsScreen() {
   const handleConfirmTrulyDone = async (goal: Goal) => {
     try {
       stopNativeCompletionAlarm();
-      void stopNativeSession();
+      void stopNativeGoalSession();
       if (
         activeGoalSession?.goal.id === goal.id ||
         (activeGoalSession?.goal.title === goal.title &&
@@ -2070,10 +2071,14 @@ export default function GoalsScreen() {
           </TouchableOpacity>
         )}
 
-        {isLoading && visibleGoals.length === 0 && (
-          <HadafInlineLoader message="Loading your goals..." />
-        )}
-
+        {(refreshing || (isLoading && visibleGoals.length === 0)) ? (
+          <View style={{ gap: 12 }}>
+            <CardSkeleton rows={2} />
+            <CardSkeleton rows={2} />
+            <CardSkeleton rows={2} />
+          </View>
+        ) : (
+        <>
         {isError && !isLoading && visibleGoals.length === 0 && (
           <Text style={[styles.emptyText, { color: colors.outline }]}>
             Couldn't load your goals from server. Tap + to add a new goal.
@@ -2102,6 +2107,8 @@ export default function GoalsScreen() {
             onEdit={() => handleEditGoal(g)}
           />
         ))}
+        </>
+        )}
       </Animated.ScrollView>
 
       {/* FAB */}

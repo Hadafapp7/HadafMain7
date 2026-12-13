@@ -38,9 +38,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
+import { CardSkeleton, StatCardRowSkeleton } from "@/components/CardSkeletonLoader";
 import { useColors } from "@/hooks/useColors";
 import { checkAndNotifyTargetAlerts } from "@/lib/targetAlerts";
 import {
+  computeDoomScoreFromApps,
+  isCoreDoomScoreApp,
   isSocialOrGameApp,
   localDayKey,
   MAX_TARGET,
@@ -67,6 +70,7 @@ import {
   getLiveDoomScore,
   hasUsagePermission,
   requestUsagePermission,
+  resetNativeDoomScoreForNewUser,
   setNativeDoomScoreTarget,
   syncInitialNativeDoomScore,
   syncNativeScreenTimeMinutes,
@@ -1672,35 +1676,120 @@ export default function HomeScreen() {
     }
   }, [totalScreenMinutes]);
 
-  // DoomScore: calculated from Social Media apps and Games
-  const socialAndGameApps = mergedUsage.filter((app) =>
-    isSocialOrGameApp(app.appName, app.category, app.packageName)
+  // DoomScore baseline for brand-new users: starts at 0 from the moment they first log in!
+  const [newUserDoomBaseline, setNewUserDoomBaseline] = useState<{
+    firstLoginDay: string;
+    baselineMinutes: number;
+  } | null>(null);
+  const [baselineLoaded, setBaselineLoaded] = useState(false);
+
+  // Returning users: DoomScore is calculated strictly from Instagram, Snapchat, Facebook, and X (Twitter).
+  // New users on Day 1: starts at 0 at login; only post-login social scrolling increases DoomScore.
+  const coreDoomApps = mergedUsage.filter((app) =>
+    isCoreDoomScoreApp(app.appName, app.packageName)
   );
-  const distractingMinutes = socialAndGameApps.reduce((sum, app) => sum + app.dailyMinutes, 0);
+  const coreDoomMinutesToday = coreDoomApps.reduce((sum, app) => sum + app.dailyMinutes, 0);
 
-  // Dynamic limit: 120 minutes (2 hours) allowed across social media & games (scaled by active social/game apps, max 240m)
-  const activeSocialOrGameCount = Math.max(
-    1,
-    socialAndGameApps.filter((a) => a.dailyMinutes > 0 || a.totalMinutes > 0).length
-  );
-  const maxSocialLimit = Math.min(240, Math.max(120, activeSocialOrGameCount * 90));
+  const userIdForBaseline = me?.id || userProfile?.id || null;
+  const userCreatedAtStr = (me as any)?.createdAt || userProfile?.createdAt || null;
 
-  function calculateDoomScore(mins: number): number {
-    if (mins <= 0) return 0;
-    return Math.min(100, Math.round((mins / maxSocialLimit) * 100));
-  }
-
-  // Point 1 & 2: Monotonic DoomScore synced in stream with native AccessibilityService & mini-player
-  const computedDoomScore = calculateDoomScore(distractingMinutes);
   useEffect(() => {
+    if (!userIdForBaseline) return;
+    let cancelled = false;
+    const key = `@hadaf/new_user_doom_baseline_v1:${userIdForBaseline}`;
+    AsyncStorage.getItem(key)
+      .then((raw) => {
+        if (cancelled) return;
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.firstLoginDay === "string") {
+              setNewUserDoomBaseline(parsed);
+              setBaselineLoaded(true);
+              return;
+            }
+          } catch {}
+        }
+        // Check if this user signed up today (new user)
+        const isBrandNewToday = Boolean(
+          userCreatedAtStr && localDayKey(new Date(userCreatedAtStr)) === todayKeyStr
+        );
+        if (isBrandNewToday) {
+          const record = {
+            firstLoginDay: todayKeyStr,
+            baselineMinutes: coreDoomMinutesToday,
+          };
+          setNewUserDoomBaseline(record);
+          setBaselineLoaded(true);
+          AsyncStorage.setItem(key, JSON.stringify(record)).catch(() => {});
+          // Immediately reset native DoomScore to 0 so new users NEVER start at 100!
+          resetNativeDoomScoreForNewUser();
+          setLiveNativeDoom(0);
+        } else {
+          // Existing user: mark sentinel so we don't treat them as a new user
+          const record = { firstLoginDay: "existing", baselineMinutes: 0 };
+          setNewUserDoomBaseline(record);
+          setBaselineLoaded(true);
+          AsyncStorage.setItem(key, JSON.stringify(record)).catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBaselineLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userIdForBaseline, userCreatedAtStr, todayKeyStr, coreDoomMinutesToday]);
+
+  const isNewUserFirstDay = Boolean(
+    newUserDoomBaseline && newUserDoomBaseline.firstLoginDay === todayKeyStr
+  );
+
+  // If new user on Day 1 and baseline was saved as 0 before native usage finished loading,
+  // capture the initial pre-login social minutes once so pre-login scrolling doesn't jump DoomScore to 100.
+  useEffect(() => {
+    if (
+      isNewUserFirstDay &&
+      userIdForBaseline &&
+      newUserDoomBaseline &&
+      newUserDoomBaseline.baselineMinutes === 0 &&
+      coreDoomMinutesToday > 0 &&
+      (liveNativeDoom === null || liveNativeDoom === 0)
+    ) {
+      const updated = {
+        firstLoginDay: todayKeyStr,
+        baselineMinutes: coreDoomMinutesToday,
+      };
+      setNewUserDoomBaseline(updated);
+      AsyncStorage.setItem(
+        `@hadaf/new_user_doom_baseline_v1:${userIdForBaseline}`,
+        JSON.stringify(updated)
+      ).catch(() => {});
+      resetNativeDoomScoreForNewUser();
+      setLiveNativeDoom(0);
+    }
+  }, [isNewUserFirstDay, userIdForBaseline, newUserDoomBaseline, coreDoomMinutesToday, liveNativeDoom, todayKeyStr]);
+
+  const { score: computedDoomScore } = computeDoomScoreFromApps(mergedUsage, {
+    isNewUserFirstDay,
+    baselineMinutes: newUserDoomBaseline?.baselineMinutes ?? 0,
+    maxMinutesScale: 120,
+  });
+
+  // Sync DoomScore with native AccessibilityService & mini-player (ONLY for returning users or post-login new user increments)
+  useEffect(() => {
+    if (!baselineLoaded) return;
+    if (isNewUserFirstDay) return; // New user starts strictly at 0; live AccessibilityService increments from 0 as they scroll!
     if (computedDoomScore > 0 && (liveNativeDoom === null || liveNativeDoom === 0)) {
       syncInitialNativeDoomScore(computedDoomScore);
       const updated = getLiveDoomScore();
       if (updated) setLiveNativeDoom(updated.score);
     }
-  }, [computedDoomScore, liveNativeDoom]);
-  const doomScore =
-    liveNativeDoom !== null ? liveNativeDoom : computedDoomScore;
+  }, [baselineLoaded, isNewUserFirstDay, computedDoomScore, liveNativeDoom]);
+
+  const doomScore = isNewUserFirstDay
+    ? (liveNativeDoom !== null ? liveNativeDoom : 0)
+    : (liveNativeDoom !== null && liveNativeDoom > 0 ? Math.max(liveNativeDoom, computedDoomScore) : computedDoomScore);
 
   // Weekly average screen time (ALL apps, matching Total Screen Time)
   const avgScreenTime = React.useMemo(() => {
@@ -1733,19 +1822,19 @@ export default function HomeScreen() {
     return Math.round(sum / perDayAll.size);
   }, [mergedUsage, deviceUsage.length, entries, totalScreenMinutes]);
 
-  // Weekly average social/game minutes for avgDoomScore
+  // Weekly average core social (Instagram, Snapchat, Facebook, X) minutes for avgDoomScore
   const avgSocialMinutes = React.useMemo(() => {
-    if (socialAndGameApps.length > 0 && deviceUsage.length > 0) {
-      const totalWeeklySocialAndGames = socialAndGameApps.reduce(
+    if (coreDoomApps.length > 0 && deviceUsage.length > 0) {
+      const totalWeeklyCore = coreDoomApps.reduce(
         (sum, app) => sum + (app.totalMinutes || app.dailyMinutes),
         0
       );
-      return Math.round(totalWeeklySocialAndGames / 7);
+      return Math.round(totalWeeklyCore / 7);
     }
-    return distractingMinutes;
-  }, [socialAndGameApps, deviceUsage.length, distractingMinutes]);
+    return isNewUserFirstDay ? 0 : coreDoomMinutesToday;
+  }, [coreDoomApps, deviceUsage.length, coreDoomMinutesToday, isNewUserFirstDay]);
 
-  const avgDoomScore = calculateDoomScore(avgSocialMinutes);
+  const avgDoomScore = avgSocialMinutes <= 0 ? 0 : Math.min(100, Math.round((avgSocialMinutes / 120) * 100));
 
   const progressColor = doomScore < 30 ? "#4ade80" : doomScore < 70 ? "#facc15" : "#f87171";
 
@@ -1817,6 +1906,9 @@ export default function HomeScreen() {
         <AiCoachWidget firstName={firstName} />
 
         {/* ── Two stat cards (Screen Time & Clickable DoomScore with Target) ── */}
+        {refreshing ? (
+          <StatCardRowSkeleton />
+        ) : (
         <Animated.View
           key={`stat-row-${refreshAnimKey}`}
           entering={isWeb ? undefined : FadeInDown.delay(60).springify()}
@@ -1861,7 +1953,7 @@ export default function HomeScreen() {
             </View>
           </TouchableOpacity>
 
-          {/* DoomScore (Clickable to set Target DoomScore) */}
+          {/* DoomScore (Clickable to set Target DoomScore — clean symmetrical layout, zero overflow!) */}
           <TouchableOpacity
             style={styles.statCard}
             activeOpacity={0.85}
@@ -1875,38 +1967,12 @@ export default function HomeScreen() {
               <MaterialIcons name="tune" size={13} color="rgba(255,255,255,0.65)" />
             </View>
 
-            <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between" }}>
-              <CounterNumber
-                target={doomScore}
-                delay={180}
-                animKey={refreshAnimKey}
-                style={styles.statNumber}
-              />
-              {targetDoomScore !== null && (
-                <View
-                  style={[
-                    styles.doomTargetMiniBadge,
-                    {
-                      backgroundColor:
-                        doomScore <= targetDoomScore
-                          ? "rgba(74, 222, 128, 0.18)"
-                          : "rgba(248, 113, 113, 0.22)",
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.doomTargetMiniText,
-                      {
-                        color: doomScore <= targetDoomScore ? "#4ade80" : "#f87171",
-                      },
-                    ]}
-                  >
-                    TARGET ≤ {targetDoomScore}
-                  </Text>
-                </View>
-              )}
-            </View>
+            <CounterNumber
+              target={doomScore}
+              delay={180}
+              animKey={refreshAnimKey}
+              style={styles.statNumber}
+            />
 
             <AnimatedProgressBar
               percent={doomScore / 100}
@@ -1917,18 +1983,39 @@ export default function HomeScreen() {
               trackColor="rgba(255,255,255,0.2)"
               fillColor={progressColor}
             />
-            <View style={{ borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.12)", paddingTop: 8, marginTop: 8, flexDirection: "row", justifyContent: "space-between" }}>
-              <Text style={{ fontSize: 9, fontFamily: "Inter_600SemiBold", color: "rgba(255,255,255,0.5)", letterSpacing: 0.8 }}>
-                WEEKLY AVG
-              </Text>
-              <Text style={{ fontSize: 9, fontFamily: "Inter_700Bold", color: "#fff" }}>
-                {avgDoomScore} pts
-              </Text>
+            <View style={{ borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.12)", paddingTop: 7, marginTop: 7, gap: 4 }}>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_600SemiBold", color: "rgba(255,255,255,0.5)", letterSpacing: 0.8 }}>
+                  TARGET
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontSize: 9,
+                    fontFamily: "Inter_700Bold",
+                    color: doomScore <= (targetDoomScore ?? 60) ? "#4ade80" : "#f87171",
+                  }}
+                >
+                  ≤ {targetDoomScore ?? 60} pts
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_600SemiBold", color: "rgba(255,255,255,0.5)", letterSpacing: 0.8 }}>
+                  WEEKLY AVG
+                </Text>
+                <Text style={{ fontSize: 9, fontFamily: "Inter_700Bold", color: "#fff" }}>
+                  {avgDoomScore} pts
+                </Text>
+              </View>
             </View>
           </TouchableOpacity>
         </Animated.View>
+        )}
 
         {/* ── Most Used Apps ── */}
+        {refreshing || loadingStats ? (
+          <CardSkeleton rows={4} />
+        ) : (
         <Animated.View
           key={`apps-card-${refreshAnimKey}`}
           entering={isWeb ? undefined : FadeInDown.delay(130).springify()}
@@ -1976,6 +2063,7 @@ export default function HomeScreen() {
             </>
           )}
         </Animated.View>
+        )}
 
         {/* ── Three oval accent cards (Daily Goals in Light Blue, Mood, Streaks) ── */}
         <Animated.View
@@ -2166,9 +2254,10 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#000",
     borderRadius: 22,
-    padding: 20,
-    paddingBottom: 22,
+    padding: 18,
+    paddingBottom: 20,
     gap: 10,
+    overflow: "hidden",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.28,

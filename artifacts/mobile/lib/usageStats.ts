@@ -157,6 +157,61 @@ export function isSocialOrGameApp(
   );
 }
 
+/**
+ * Core DoomScore social apps: Instagram, Snapchat, Facebook, and X (Twitter).
+ * Used to calculate DoomScore for returning users (and post-login usage for new users).
+ */
+export function isCoreDoomScoreApp(
+  appName?: string | null,
+  packageName?: string | null
+): boolean {
+  const n = (appName || "").trim().toLowerCase();
+  const p = (packageName || "").trim().toLowerCase();
+  if (
+    n === "x" ||
+    n === "x (twitter)" ||
+    n.includes("instagram") ||
+    n.includes("snapchat") ||
+    n.includes("facebook") ||
+    n.includes("twitter")
+  ) {
+    return true;
+  }
+  return (
+    p.includes("instagram") ||
+    p.includes("snapchat") ||
+    p.includes("facebook") ||
+    p.includes("twitter") ||
+    p === "com.x.android"
+  );
+}
+
+/**
+ * Pure DoomScore calculator:
+ * - For a brand-new user on their signup day, only minutes accumulated AFTER login
+ *   (`Math.max(0, totalCoreMins - baselineMins)`) count, so DoomScore starts strictly at 0.
+ * - For returning users, sums time spent on Instagram, Snapchat, Facebook, and X (Twitter).
+ */
+export function computeDoomScoreFromApps(
+  apps: { appName?: string | null; packageName?: string | null; dailyMinutes: number }[],
+  opts?: { isNewUserFirstDay?: boolean; baselineMinutes?: number; maxMinutesScale?: number }
+): { score: number; coreSocialMinutes: number } {
+  const rawCoreMins = apps
+    .filter((a) => isCoreDoomScoreApp(a.appName, a.packageName))
+    .reduce((sum, a) => sum + Math.max(0, a.dailyMinutes || 0), 0);
+
+  const effectiveMins = opts?.isNewUserFirstDay
+    ? Math.max(0, rawCoreMins - Math.max(0, opts.baselineMinutes ?? rawCoreMins))
+    : rawCoreMins;
+
+  if (effectiveMins <= 0) {
+    return { score: 0, coreSocialMinutes: rawCoreMins };
+  }
+  const scale = Math.max(60, opts?.maxMinutesScale ?? 120);
+  const score = Math.min(100, Math.round((effectiveMins / scale) * 100));
+  return { score, coreSocialMinutes: rawCoreMins };
+}
+
 function parseClock12Or24(value?: string | null): { hh: number; mm: number } {
   const m = String(value || "00:00")
     .trim()

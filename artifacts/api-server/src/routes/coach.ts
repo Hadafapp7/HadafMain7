@@ -103,17 +103,22 @@ router.get("/coach/reality-check", requireAuth, async (req, res): Promise<void> 
       return;
     }
 
-    // If new user with zero activity, return null reality check
+    // For fresh/new users with zero logged activity yet, return an immediate Day-1 Reality Check
+    // (never null!) so the home widget appears instantaneously right after login.
     if (todayUsage.length === 0 && sessions.length === 0 && goals.length === 0) {
-      res.json({
+      const firstName = user?.name ? String(user.name).trim().split(/\s+/)[0] : "";
+      const freshData = {
         tag: "REALITY CHECK",
-        title: null,
-        message: null,
-        isNull: true,
-        source: "fallback",
-        streak: 0,
+        title: firstName ? `Day 1 starts now, ${firstName}` : "Day 1 starts now",
+        message:
+          "Your slate is clean and your DoomScore is at 0. Lock in your first Focus Session before social feeds hijack your day.",
+        isNull: false,
+        source: "fallback" as const,
+        streak: user?.currentStreak ?? 0,
         screenTimeToday: "0m",
-      });
+      };
+      coachCache.set(cacheKey, { data: freshData, expiresAt: Date.now() + 30_000 });
+      res.json(freshData);
       return;
     }
 

@@ -12,11 +12,14 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -42,7 +45,7 @@ class HadafDoomMiniPlayer(
   private val onPillClick: () -> Unit = {}
 ) {
 
-  private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+  private var activeWindowManager: WindowManager? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private var pillView: DoomPillCanvasView? = null
   private var layoutParams: WindowManager.LayoutParams? = null
@@ -80,9 +83,9 @@ class HadafDoomMiniPlayer(
       pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
       pendingHideRunnable = null
 
-      // TYPE_ACCESSIBILITY_OVERLAY works automatically from AccessibilityService without needing canDrawOverlays!
+      val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
       val isA11yService = context is AccessibilityService
-      if (!isA11yService && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+      if (!canOverlay && !isA11yService) {
         return@post
       }
 
@@ -190,11 +193,12 @@ class HadafDoomMiniPlayer(
       snapAnimator?.cancel()
       if (isAttached) {
         try {
-          pillView?.let { windowManager.removeViewImmediate(it) }
+          pillView?.let { activeWindowManager?.removeViewImmediate(it) }
         } catch (_: Exception) {}
       }
       pillView = null
       layoutParams = null
+      activeWindowManager = null
       isAttached = false
       isShowing = false
     }
@@ -245,26 +249,13 @@ class HadafDoomMiniPlayer(
     }
   }
 
-  private fun attachView() {
-    val view = DoomPillCanvasView(context).apply {
-      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-      visibility = View.VISIBLE
-    }
-    // Exact same compact footprint (138dp x 48dp)
-    val pillW = (138 * dp).toInt()
-    val pillH = (48 * dp).toInt()
-
-    val overlayType = when {
-      context is AccessibilityService && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 ->
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-      else -> {
-        @Suppress("DEPRECATION")
-        WindowManager.LayoutParams.TYPE_PHONE
-      }
-    }
-
+  private fun tryAddOverlayWindow(
+    view: View,
+    wm: WindowManager,
+    overlayType: Int,
+    pillW: Int,
+    pillH: Int
+  ): WindowManager.LayoutParams? {
     val params = WindowManager.LayoutParams(
       pillW,
       pillH,
@@ -279,16 +270,87 @@ class HadafDoomMiniPlayer(
       x = currentScreenW() - pillW - (12 * dp).toInt()
       y = (currentScreenH() * 0.22f).toInt()
     }
+    return try {
+      wm.addView(view, params)
+      params
+    } catch (e: Exception) {
+      Log.w("HadafMiniPlayer", "addView failed for type=$overlayType: ${e.message}")
+      null
+    }
+  }
 
-    setupDragBehavior(view, params, pillW, pillH)
+  private fun attachView() {
+    val view = DoomPillCanvasView(context).apply {
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      visibility = View.VISIBLE
+    }
+    // Exact same compact footprint (138dp x 48dp)
+    val pillW = (138 * dp).toInt()
+    val pillH = (48 * dp).toInt()
 
-    try {
-      windowManager.addView(view, params)
+    var chosenWm: WindowManager? = null
+    var chosenParams: WindowManager.LayoutParams? = null
+
+    val canDrawOverlays = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+
+    // Strategy 1: Standard TYPE_APPLICATION_OVERLAY when Display Over Other Apps permission is granted
+    // (Most reliable across Samsung OneUI, Xiaomi MIUI/HyperOS, OnePlus OxygenOS, Pixel Android 12-16)
+    if (canDrawOverlays) {
+      val appType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      } else {
+        @Suppress("DEPRECATION")
+        WindowManager.LayoutParams.TYPE_PHONE
+      }
+      val wm = context.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+      val params = tryAddOverlayWindow(view, wm, appType, pillW, pillH)
+      if (params != null) {
+        chosenWm = wm
+        chosenParams = params
+      }
+    }
+
+    // Strategy 2: TYPE_ACCESSIBILITY_OVERLAY fallback (works without SYSTEM_ALERT_WINDOW!)
+    if (chosenParams == null && context is AccessibilityService && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+      val a11yWm: WindowManager = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+          val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
+          if (display != null) {
+            val winCtx = context.createDisplayContext(display)
+              .createWindowContext(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null)
+            winCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+          } else {
+            context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+          }
+        } else {
+          context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        }
+      } catch (_: Exception) {
+        context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+      }
+
+      val params = tryAddOverlayWindow(
+        view,
+        a11yWm,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        pillW,
+        pillH
+      )
+      if (params != null) {
+        chosenWm = a11yWm
+        chosenParams = params
+      }
+    }
+
+    if (chosenWm != null && chosenParams != null) {
+      setupDragBehavior(view, chosenWm, chosenParams, pillW, pillH)
+      activeWindowManager = chosenWm
       pillView = view
-      layoutParams = params
+      layoutParams = chosenParams
       isAttached = true
       isShowing = true
-    } catch (_: Exception) {
+    } else {
       isAttached = false
       isShowing = false
     }
@@ -296,6 +358,7 @@ class HadafDoomMiniPlayer(
 
   private fun setupDragBehavior(
     view: View,
+    wm: WindowManager,
     params: WindowManager.LayoutParams,
     pillW: Int,
     pillH: Int
@@ -333,7 +396,7 @@ class HadafDoomMiniPlayer(
             params.y = (initY + dy.toInt()).coerceIn((36 * dp).toInt(), max((36 * dp).toInt(), sh - pillH - (64 * dp).toInt()))
             if (isAttached) {
               try {
-                windowManager.updateViewLayout(view, params)
+                wm.updateViewLayout(view, params)
               } catch (_: Exception) {}
             }
           }
@@ -359,7 +422,7 @@ class HadafDoomMiniPlayer(
                 params.x = anim.animatedValue as Int
                 if (isAttached) {
                   try {
-                    windowManager.updateViewLayout(view, params)
+                    wm.updateViewLayout(view, params)
                   } catch (_: Exception) {}
                 }
               }

@@ -33,12 +33,25 @@ const DEFAULT_COACH: CoachData = {
   source: "fallback",
 };
 
+function buildInstantWelcomeCoach(firstName: string): CoachData {
+  const cleanName = firstName && firstName !== "there" ? firstName.trim() : "";
+  return {
+    tag: "REALITY CHECK",
+    title: cleanName ? `Lock in today, ${cleanName}` : "Lock in today",
+    message:
+      "Every minute counts. Protect your attention and start a Focus Session before scrolling takes over.",
+    isNull: false,
+    source: "fallback",
+  };
+}
+
 export default function AiCoachWidget({
   firstName,
 }: {
   firstName: string;
 }) {
-  const [data, setData] = useState<CoachData>(DEFAULT_COACH);
+  // Show an immediate optimistic Reality Check card on fresh login so there is ZERO wait/pop-in delay!
+  const [data, setData] = useState<CoachData>(() => buildInstantWelcomeCoach(firstName));
 
   // Load cached message immediately on mount (scoped to current firstName)
   useEffect(() => {
@@ -46,9 +59,15 @@ export default function AiCoachWidget({
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
-          if (parsed?.message) setData(parsed);
+          if (parsed?.message) {
+            setData(parsed);
+            return;
+          }
         } catch {}
       }
+      setData((prev) =>
+        prev.source === "bedrock" ? prev : buildInstantWelcomeCoach(firstName)
+      );
     });
   }, [firstName]);
 
@@ -58,10 +77,7 @@ export default function AiCoachWidget({
         const res = await customFetch<CoachData>(
           `/api/coach/reality-check${refresh ? "?refresh=true" : ""}`
         );
-        if (res?.isNull || !res?.message) {
-          setData({ tag: "REALITY CHECK", title: null, message: null, isNull: true });
-          AsyncStorage.removeItem(`${COACH_CACHE_KEY}:${firstName || "user"}`).catch(() => {});
-        } else {
+        if (res && !res.isNull && res.message) {
           setData(res);
           AsyncStorage.setItem(
             `${COACH_CACHE_KEY}:${firstName || "user"}`,
@@ -75,13 +91,19 @@ export default function AiCoachWidget({
     [firstName]
   );
 
-  // Fetch fresh message on mount + automatic 1-minute live refresh (no manual refresh button)
+  // Fetch fresh message immediately on mount + quick follow-up at 4s (after initial usage sync) + 1-min live refresh
   useEffect(() => {
     fetchCoachMessage(false);
+    const earlySync = setTimeout(() => {
+      fetchCoachMessage(true);
+    }, 4000);
     const interval = setInterval(() => {
       fetchCoachMessage(true);
     }, 60_000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(earlySync);
+      clearInterval(interval);
+    };
   }, [fetchCoachMessage]);
 
   const onStartFocusPress = () => {

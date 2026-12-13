@@ -16,13 +16,13 @@ import {
   dismissNativeNotification,
   getDeviceUsageStats,
   isNativeAppBlockerSupported,
-  isNativeSessionActive,
+  isNativeGoalSessionActive,
   isScheduledBlockingSupported,
   playNativeCompletionAlarm,
   setScheduledBlocks,
   showNativeNotification,
-  startNativeSession,
-  stopNativeSession,
+  startNativeGoalSession,
+  stopNativeGoalSession,
   type ScheduledBlockWindow,
 } from "../modules/hadaf-native/src";
 import { focusSessionState } from "./focusSessionState";
@@ -194,8 +194,8 @@ export function resolvePackagesForAppNames(
 }
 
 /**
- * Directly resolves and starts the native OS-level app blocker for a currently running Goal Session,
- * using the exact same direct `startNativeSession` path as Focus Session!
+ * Directly resolves and starts the dedicated native Goal Session app blocker
+ * (strictly separate from Focus Session so the two NEVER coincide or get confused!).
  */
 export async function enforceActiveGoalBlockingNow(
   goal: Goal,
@@ -219,7 +219,7 @@ export async function enforceActiveGoalBlockingNow(
     }
 
     if (targetPkgs.length > 0) {
-      await startNativeSession(targetPkgs, Math.max(1, remainingMinutes));
+      await startNativeGoalSession(targetPkgs, Math.max(1, remainingMinutes), goal.title || "Goal Session");
     }
   } catch (e) {
     console.warn("[Goals] enforceActiveGoalBlockingNow error:", e);
@@ -545,7 +545,7 @@ async function applyBlocking(goals: Goal[]) {
     if (isScheduledBlockingSupported) setScheduledBlocks([]);
     if (jsBlockedWindow) {
       jsBlockedWindow = null;
-      void stopNativeSession();
+      void stopNativeGoalSession();
     }
     return;
   }
@@ -573,7 +573,7 @@ async function applyBlocking(goals: Goal[]) {
     setScheduledBlocks(payload);
   }
 
-  // 2. Also directly activate startNativeSession whenever a goal window is currently active!
+  // 2. Also directly activate the dedicated Goal Session blocker (NEVER Focus Session!)
   if (!isNativeAppBlockerSupported) return;
   const activeItem = windowsWithGoal.find(({ window: w }) => w.startMs <= now && now < w.endMs);
   if (activeItem) {
@@ -583,10 +583,10 @@ async function applyBlocking(goals: Goal[]) {
     if (jsBlockedWindow !== active.id) {
       jsBlockedWindow = active.id;
     }
-    await startNativeSession(targetPkgs, remainingMins);
+    await startNativeGoalSession(targetPkgs, remainingMins, activeItem.goal.title || "Goal Session");
   } else if (!activeItem && jsBlockedWindow) {
     jsBlockedWindow = null;
-    await stopNativeSession();
+    await stopNativeGoalSession();
   }
 }
 

@@ -48,6 +48,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { focusSessionState } from "@/lib/focusSessionState";
+import { checkFocusGoalConflict, type SchedulableGoal } from "@/lib/sessionConflict";
 import { isSocialOrGameApp } from "@/lib/usageStats";
 import ForfeitModal from "@/components/ForfeitModal";
 import KeyboardFloatingPreview from "@/components/KeyboardFloatingPreview";
@@ -61,6 +62,7 @@ import {
   useStartFocusSession,
   useEndFocusSession,
   useListFocusSessions,
+  useListGoals,
   useGetAppUsageSummary,
 } from "@workspace/api-client-react";
 import {
@@ -812,6 +814,7 @@ export default function FocusScreen() {
   const { data: rawPersistedBlockedApps } = useListBlockedApps();
   const persistedBlockedApps = Array.isArray(rawPersistedBlockedApps) ? rawPersistedBlockedApps : [];
   const { data: rawAllSessions }     = useListFocusSessions();
+  const { data: rawGoals = [] }      = useListGoals();
   const allSessions = Array.isArray(rawAllSessions) ? rawAllSessions : [];
   const { data: rawAppUsage, isLoading: appUsageLoading } = useGetAppUsageSummary();
   const appUsage = Array.isArray(rawAppUsage) ? rawAppUsage : [];
@@ -1420,8 +1423,50 @@ export default function FocusScreen() {
     );
   };
 
-  // Attempt to start: validate first (Focus Session remains unlocked even after free trial ends)
-  const handleAttemptStart = () => {
+  // Helper: check if the proposed Focus Session duration overlaps any pending Goal Session
+  const findGoalScheduleConflict = useCallback(
+    async (focusMins: number) => {
+      const serverGoals = Array.isArray(rawGoals) ? rawGoals : [];
+      let localGoals: SchedulableGoal[] = [];
+      let dismissedIds = new Set<string>();
+      try {
+        const [backupRaw, dismissedRaw] = await Promise.all([
+          AsyncStorage.getItem("@hadaf/local_goals_backup_v1"),
+          AsyncStorage.getItem("@hadaf/dismissed_goal_cards_v1"),
+        ]);
+        if (backupRaw) {
+          const parsed = JSON.parse(backupRaw);
+          if (Array.isArray(parsed)) localGoals = parsed;
+        }
+        if (dismissedRaw) {
+          const parsedD = JSON.parse(dismissedRaw);
+          if (Array.isArray(parsedD)) dismissedIds = new Set(parsedD);
+        }
+      } catch {}
+
+      const mergedMap = new Map<string, SchedulableGoal>();
+      for (const g of serverGoals as SchedulableGoal[]) {
+        mergedMap.set(g.id, g);
+      }
+      for (const lg of localGoals) {
+        if (!mergedMap.has(lg.id)) {
+          mergedMap.set(lg.id, lg);
+        }
+      }
+      const activeGoals = Array.from(mergedMap.values()).filter(
+        (g) =>
+          g.archived !== true &&
+          !dismissedIds.has(g.id) &&
+          !dismissedIds.has(`${g.title}|${g.startTime}`)
+      );
+
+      return checkFocusGoalConflict(Date.now(), focusMins, activeGoals);
+    },
+    [rawGoals]
+  );
+
+  // Attempt to start: validate intention, apps, AND ensure Focus Session never coincides with a Goal Session!
+  const handleAttemptStart = async () => {
     const intentionOk = intention.trim().length > 0;
     const appsOk      = blockedApps.length > 0;
     const newErrors   = { intention: !intentionOk, blockedApps: !appsOk };
@@ -1443,7 +1488,16 @@ export default function FocusScreen() {
       );
       if (intentionOk) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     }
-    if (intentionOk && appsOk) setShowConfirm(true);
+    if (!intentionOk || !appsOk) return;
+
+    const conflict = await findGoalScheduleConflict(duration);
+    if (conflict) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      dialog.alert("Goal Session Conflict", conflict.message);
+      return;
+    }
+
+    setShowConfirm(true);
   };
 
   const handleAutoResume = () => {
@@ -1658,7 +1712,9 @@ export default function FocusScreen() {
           {/* Header */}
           <Animated.View entering={isWeb ? undefined : FadeInDown.delay(0).springify()}>
             <View style={styles.headerRow}>
-              <Text style={[styles.headerTitle, { color: colors.onSurface }]}>FOCUS MODE</Text>
+              <Text style={[styles.headerTitle, { color: colors.onSurface }]}>
+                {isActive ? "FOCUS SESSION" : "FOCUS MODE"}
+              </Text>
             </View>
           </Animated.View>
 

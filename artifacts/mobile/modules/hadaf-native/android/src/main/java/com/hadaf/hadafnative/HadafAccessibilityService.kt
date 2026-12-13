@@ -2,9 +2,12 @@ package com.hadaf.hadafnative
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.AppOpsManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -58,6 +61,7 @@ class HadafAccessibilityService : AccessibilityService() {
       "com.facebook.katana",
       "com.facebook.lite",
       "com.twitter.android",
+      "com.x.android",
       "com.reddit.frontpage",
       "com.instagram.barcelona", // Threads
       "tv.twitch.android.app",
@@ -159,6 +163,9 @@ class HadafAccessibilityService : AccessibilityService() {
 
   private var blockedPackages: Set<String> = emptySet()
   private var sessionEndMs: Long = 0L
+  private var goalBlockedPackages: Set<String> = emptySet()
+  private var goalEndMs: Long = 0L
+  private var goalTitle: String = "Goal Session"
   private var penaltyBlockedPackages: Set<String> = emptySet()
   private var penaltyEndMs: Long = 0L
   private var lastRedirectMs: Long = 0L
@@ -169,6 +176,9 @@ class HadafAccessibilityService : AccessibilityService() {
   private var dailyScreenTimeFloat: Float = 0f
   private var dailyScreenTimeTarget: Int = 180
   private var lastDoomPersistMs: Long = 0L
+  private var lastUsageRefreshMs: Long = 0L
+  private var lastFgPollMs: Long = 0L
+  private var screenTimeWarnedDay: String = ""
 
   // 1-minute quit warning state
   private var warningActive: Boolean = false
@@ -202,6 +212,7 @@ class HadafAccessibilityService : AccessibilityService() {
       val now = System.currentTimeMillis()
       val targetUri = when {
         penaltyEndMs > now -> "mobile://penalty"
+        goalEndMs > now || hasAnyActiveScheduledWindow(now) -> "mobile://(tabs)/goals"
         sessionEndMs > now -> "mobile://(tabs)/focus"
         else -> "mobile://(tabs)"
       }
@@ -217,7 +228,8 @@ class HadafAccessibilityService : AccessibilityService() {
       eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
       feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-      flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+      flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+              AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
       notificationTimeout = 50
     }
     serviceInfo = info
@@ -255,12 +267,16 @@ class HadafAccessibilityService : AccessibilityService() {
     val now = System.currentTimeMillis()
 
     // 0) Point 10: Uninstall / Force-Stop protection while ANY timer is active
-    //    (Cool Down, Penalty, Focus Session, or Scheduled Goal Window)
-    val anyTimerRunning = (penaltyEndMs > now) || (sessionEndMs > now) || hasAnyActiveScheduledWindow(now)
+    //    (Cool Down, Penalty, Goal Session, Focus Session, or Scheduled Goal Window)
+    val anyTimerRunning = (penaltyEndMs > now) || (goalEndMs > now) || (sessionEndMs > now) || hasAnyActiveScheduledWindow(now)
     if (anyTimerRunning && isUninstallOrAppInfoAttempt(pkg, event)) {
       miniPlayer.hide(immediate = true)
       try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Exception) {}
-      val target = if (penaltyEndMs > now) "mobile://penalty" else "mobile://(tabs)/focus"
+      val target = when {
+        penaltyEndMs > now -> "mobile://penalty"
+        goalEndMs > now || hasAnyActiveScheduledWindow(now) -> "mobile://(tabs)/goals"
+        else -> "mobile://(tabs)/focus"
+      }
       redirectToHadaf(target, now)
       return
     }
@@ -276,7 +292,25 @@ class HadafAccessibilityService : AccessibilityService() {
       }
     }
 
-    // 2) Active Focus Session (-> deep link straight to /(tabs)/focus)
+    // 2) Active Goal Session (strictly separate from Focus Session -> deep link straight to /(tabs)/goals)
+    if (goalEndMs > 0L) {
+      if (now >= goalEndMs) {
+        onGoalSessionExpiredInBackground()
+      } else if (goalBlockedPackages.contains(pkg)) {
+        miniPlayer.hide(immediate = true)
+        redirectToHadaf("mobile://(tabs)/goals", now)
+        return
+      }
+    }
+
+    // 2b) Scheduled Goal Window (-> deep link straight to /(tabs)/goals)
+    if (isInScheduledWindow(pkg, now)) {
+      miniPlayer.hide(immediate = true)
+      redirectToHadaf("mobile://(tabs)/goals", now)
+      return
+    }
+
+    // 3) Active Focus Session (-> deep link straight to /(tabs)/focus)
     if (sessionEndMs > 0L) {
       if (now >= sessionEndMs) {
         onSessionExpiredInBackground()
@@ -285,13 +319,6 @@ class HadafAccessibilityService : AccessibilityService() {
         redirectToHadaf("mobile://(tabs)/focus", now)
         return
       }
-    }
-
-    // 3) Scheduled Goal Window (-> deep link straight to /(tabs)/goals)
-    if (isInScheduledWindow(pkg, now)) {
-      miniPlayer.hide(immediate = true)
-      redirectToHadaf("mobile://(tabs)/goals", now)
-      return
     }
 
     // 4) Point 8: Ultra-responsive Mini-Player show/hide on window switches or social app content resume
@@ -331,7 +358,12 @@ class HadafAccessibilityService : AccessibilityService() {
       onPenaltyExpired()
     }
 
-    // 2. Auto-expire Focus Session at exact end timestamp (even if Hadaf was swiped from recents!)
+    // 2. Auto-expire Goal Session at exact end timestamp (separate from Focus Session!)
+    if (goalEndMs > 0L && now >= goalEndMs) {
+      onGoalSessionExpiredInBackground()
+    }
+
+    // 2b. Auto-expire Focus Session at exact end timestamp (even if Hadaf was swiped from recents!)
     if (sessionEndMs > 0L && now >= sessionEndMs) {
       onSessionExpiredInBackground()
     }
@@ -340,23 +372,31 @@ class HadafAccessibilityService : AccessibilityService() {
     // (survives removing Hadaf from recents, offline mode, and immediately re-pins if user tries to swipe it away!)
     if (penaltyEndMs > now) {
       val remSecs = ((penaltyEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
-      updatePinnedTimerNotification(isPenalty = true, remSecs = remSecs, endMs = penaltyEndMs)
+      updatePinnedTimerNotification(mode = "penalty", remSecs = remSecs, endMs = penaltyEndMs)
+    } else if (goalEndMs > now) {
+      val remSecs = ((goalEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
+      updatePinnedTimerNotification(mode = "goal", remSecs = remSecs, endMs = goalEndMs)
     } else if (sessionEndMs > now) {
       val remSecs = ((sessionEndMs - now + 500L) / 1000L).toInt().coerceAtLeast(1)
-      updatePinnedTimerNotification(isPenalty = false, remSecs = remSecs, endMs = sessionEndMs)
+      updatePinnedTimerNotification(mode = "focus", remSecs = remSecs, endMs = sessionEndMs)
     }
 
     // 3. Re-enforce block if user somehow lingered in a blocked app
     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
     val screenOn = pm.isInteractive
 
-    // Refresh foreground package from rootInActiveWindow if available & non-transient
-    // IMPORTANT: Ignore our own packageName here because TYPE_ACCESSIBILITY_OVERLAY can make
-    // rootInActiveWindow report Hadaf's package even while Instagram/YouTube is in front!
+    // Refresh foreground package from rootInActiveWindow + UsageStatsManager fallback
+    // so even on aggressive OEMs (Samsung/Xiaomi/OnePlus), Mini-Player ALWAYS detects Instagram/Snapchat/YouTube/FB/X!
     if (screenOn) {
       val rootPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
       if (!rootPkg.isNullOrEmpty() && rootPkg != packageName && !isTransientSystemPkg(rootPkg)) {
         currentForegroundPkg = rootPkg
+      } else if (now - lastFgPollMs >= 2000L) {
+        lastFgPollMs = now
+        val usagePkg = detectForegroundViaUsageStats(now)
+        if (!usagePkg.isNullOrEmpty() && !isTransientSystemPkg(usagePkg)) {
+          currentForegroundPkg = usagePkg
+        }
       }
     }
 
@@ -366,6 +406,16 @@ class HadafAccessibilityService : AccessibilityService() {
         redirectToHadaf("mobile://penalty", now)
         return
       }
+      if (goalEndMs > now && goalBlockedPackages.contains(currentForegroundPkg)) {
+        miniPlayer.hide(immediate = true)
+        redirectToHadaf("mobile://(tabs)/goals", now)
+        return
+      }
+      if (isInScheduledWindow(currentForegroundPkg, now)) {
+        miniPlayer.hide(immediate = true)
+        redirectToHadaf("mobile://(tabs)/goals", now)
+        return
+      }
       if (sessionEndMs > now && blockedPackages.contains(currentForegroundPkg)) {
         miniPlayer.hide(immediate = true)
         redirectToHadaf("mobile://(tabs)/focus", now)
@@ -373,9 +423,17 @@ class HadafAccessibilityService : AccessibilityService() {
       }
     }
 
-    // 4. Point 1: Monotonic DoomScore + Live Daily Screen Time Engine
-    //    Resets only after completing a Cool Down timer (30 -> 50 -> 70) or at midnight.
+    // 4. Monotonic DoomScore + Live Daily Screen Time Engine (works immediately even when Hadaf is closed!)
     resetIfNewDay()
+
+    // Refresh real daily screen time from Android UsageStats every 30s so background alerts are always exact
+    if (screenOn && now - lastUsageRefreshMs >= 30_000L) {
+      lastUsageRefreshMs = now
+      val realTodayMins = queryTodayTotalScreenTimeMins(now)
+      if (realTodayMins > 0 && realTodayMins.toFloat() > dailyScreenTimeFloat) {
+        dailyScreenTimeFloat = realTodayMins.toFloat()
+      }
+    }
 
     // Increment daily screen time live whenever user is actively using any real app
     val inActiveApp = screenOn &&
@@ -387,12 +445,25 @@ class HadafAccessibilityService : AccessibilityService() {
       dailyScreenTimeFloat += (1f / 60f)
     }
 
+    // Immediate background Screen Time Exceeded warning (fires STRICTLY ONCE per day + 3x vibration, even if Hadaf is closed!)
+    val today = todayStr()
+    val screenMinsInt = dailyScreenTimeFloat.roundToInt()
+    if (screenOn && dailyScreenTimeTarget > 0 && screenMinsInt > dailyScreenTimeTarget && screenTimeWarnedDay != today) {
+      screenTimeWarnedDay = today
+      prefs.edit().putString(AppBlockerModule.KEY_SCREENTIME_WARNED_DAY, today).apply()
+      vibrateThreeTimes()
+      postAlertNotification(
+        notifId = 2003,
+        title = "⚠️ Daily Screen Time Limit Exceeded",
+        body = "You've exceeded your ${formatMinutesShort(dailyScreenTimeTarget)} daily screen time target (${formatMinutesShort(screenMinsInt)} used). Step away now!"
+      )
+    }
+
     val inSocialApp = screenOn && isDoomscrollApp(currentForegroundPkg) && penaltyEndMs <= now
 
     if (inSocialApp) {
       doomScoreFloat = min(100f, doomScoreFloat + (1f / 60f))
       val scoreInt = doomScoreFloat.roundToInt()
-      val screenMinsInt = dailyScreenTimeFloat.roundToInt()
 
       if (scoreInt > doomTarget || screenMinsInt > dailyScreenTimeTarget) {
         if (!warningActive) {
@@ -596,7 +667,7 @@ class HadafAccessibilityService : AccessibilityService() {
     } catch (_: Exception) {}
   }
 
-  private fun updatePinnedTimerNotification(isPenalty: Boolean, remSecs: Int, endMs: Long) {
+  private fun updatePinnedTimerNotification(mode: String, remSecs: Int, endMs: Long) {
     try {
       val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       val channelId = "hadaf_live_timer_channel_v3"
@@ -621,8 +692,16 @@ class HadafAccessibilityService : AccessibilityService() {
       }
       val endClockStr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(endMs))
       val activePenTitle = prefs.getString(AppBlockerModule.KEY_PENALTY_TITLE, "PENALTY") ?: "PENALTY"
-      val titleStr = if (isPenalty) "$activePenTitle · $clockStr" else clockStr
-      val bodyStr = if (isPenalty) "Apps locked until $endClockStr" else "Focus active · Ends at $endClockStr"
+      val titleStr = when (mode) {
+        "penalty" -> "$activePenTitle · $clockStr"
+        "goal" -> "GOAL SESSION · $clockStr"
+        else -> "FOCUS SESSION · $clockStr"
+      }
+      val bodyStr = when (mode) {
+        "penalty" -> "Apps locked until $endClockStr"
+        "goal" -> "$goalTitle · Ends at $endClockStr"
+        else -> "Focus active · Ends at $endClockStr"
+      }
 
       val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -632,7 +711,7 @@ class HadafAccessibilityService : AccessibilityService() {
       val notif = NotificationCompat.Builder(this, channelId)
         .setSmallIcon(AppBlockerModule.getStatusBarSmallIcon(this))
         .setLargeIcon(AppBlockerModule.getHourglassBitmap())
-        .setColor(if (isPenalty) 0xFF0A0A0A.toInt() else 0xFF5B5CEB.toInt())
+        .setColor(if (mode == "penalty") 0xFF0A0A0A.toInt() else 0xFF5B5CEB.toInt())
         .setContentTitle(titleStr)
         .setContentText(bodyStr)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -669,6 +748,76 @@ class HadafAccessibilityService : AccessibilityService() {
       .remove(AppBlockerModule.KEY_BLOCKED)
       .putLong(AppBlockerModule.KEY_SESSION_END, 0L)
       .commit()
+    try {
+      if (penaltyEndMs <= System.currentTimeMillis() && goalEndMs <= System.currentTimeMillis()) {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.cancel(999)
+      }
+    } catch (_: Exception) {}
+  }
+
+  fun onGoalSessionStarted(packages: Set<String>, endMs: Long, title: String) {
+    goalBlockedPackages = HashSet(packages)
+    goalEndMs = endMs
+    goalTitle = title.ifEmpty { "Goal Session" }
+    HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+  }
+
+  fun onGoalSessionStopped() {
+    goalBlockedPackages = emptySet()
+    goalEndMs = 0L
+    goalTitle = "Goal Session"
+    prefs.edit()
+      .putBoolean(AppBlockerModule.KEY_GOAL_ACTIVE, false)
+      .remove(AppBlockerModule.KEY_GOAL_BLOCKED)
+      .putLong(AppBlockerModule.KEY_GOAL_END, 0L)
+      .remove(AppBlockerModule.KEY_GOAL_TITLE)
+      .commit()
+    try {
+      if (penaltyEndMs <= System.currentTimeMillis() && sessionEndMs <= System.currentTimeMillis()) {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.cancel(999)
+      }
+    } catch (_: Exception) {}
+  }
+
+  private fun onGoalSessionExpiredInBackground() {
+    val wasActive = goalEndMs > 0L
+    val finishedTitle = goalTitle
+    goalBlockedPackages = emptySet()
+    goalEndMs = 0L
+    goalTitle = "Goal Session"
+    prefs.edit()
+      .putBoolean(AppBlockerModule.KEY_GOAL_ACTIVE, false)
+      .remove(AppBlockerModule.KEY_GOAL_BLOCKED)
+      .putLong(AppBlockerModule.KEY_GOAL_END, 0L)
+      .remove(AppBlockerModule.KEY_GOAL_TITLE)
+      .commit()
+    try {
+      if (penaltyEndMs <= System.currentTimeMillis() && sessionEndMs <= System.currentTimeMillis()) {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.cancel(999)
+      }
+    } catch (_: Exception) {}
+
+    if (wasActive) {
+      postAlertNotification(
+        notifId = 1002,
+        title = "Goal Session Complete 🎯",
+        body = "Your Goal Session \"$finishedTitle\" is complete and apps are unlocked!"
+      )
+      playAlarmChime()
+    }
+  }
+
+  fun hasActiveScheduledGoalWindowNow(now: Long): Boolean {
+    return hasAnyActiveScheduledWindow(now)
+  }
+
+  fun resetDoomScoreOnly() {
+    doomScoreFloat = 0f
+    warningActive = false
+    warningDeadlineMs = 0L
   }
 
   fun onPenaltyStarted(packages: Set<String>, endMs: Long) {
@@ -707,6 +856,7 @@ class HadafAccessibilityService : AccessibilityService() {
   fun resetForNewDayNow() {
     doomScoreFloat = 0f
     dailyScreenTimeFloat = 0f
+    screenTimeWarnedDay = ""
     warningActive = false
     warningDeadlineMs = 0L
   }
@@ -799,6 +949,22 @@ class HadafAccessibilityService : AccessibilityService() {
       blockedPackages = emptySet()
     }
 
+    val gActive = prefs.getBoolean(AppBlockerModule.KEY_GOAL_ACTIVE, false)
+    val gEnd = prefs.getLong(AppBlockerModule.KEY_GOAL_END, 0L)
+    if (gActive && gEnd > 0L) {
+      goalEndMs = gEnd
+      goalTitle = prefs.getString(AppBlockerModule.KEY_GOAL_TITLE, "Goal Session") ?: "Goal Session"
+      val storedGoalSet = prefs.getStringSet(AppBlockerModule.KEY_GOAL_BLOCKED, emptySet())
+      if (!storedGoalSet.isNullOrEmpty()) {
+        goalBlockedPackages = HashSet(storedGoalSet)
+      }
+    } else {
+      goalEndMs = 0L
+      goalBlockedPackages = emptySet()
+    }
+
+    screenTimeWarnedDay = prefs.getString(AppBlockerModule.KEY_SCREENTIME_WARNED_DAY, "") ?: ""
+
     val penActive = prefs.getBoolean(AppBlockerModule.KEY_PENALTY_ACTIVE, false)
     val penEnd = prefs.getLong(AppBlockerModule.KEY_PENALTY_END, 0L)
     if (penActive && penEnd > 0L) {
@@ -842,7 +1008,113 @@ class HadafAccessibilityService : AccessibilityService() {
       lower.contains("musically") ||
       lower.contains("reddit") ||
       lower.contains("twitter") ||
-      lower.contains("facebook.katana")
+      lower == "com.x.android" ||
+      lower.contains("facebook")
+  }
+
+  private fun hasUsageAccess(): Boolean {
+    return try {
+      val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+      val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName)
+      } else {
+        @Suppress("DEPRECATION")
+        appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName)
+      }
+      mode == AppOpsManager.MODE_ALLOWED
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  /**
+   * Reliable fallback foreground app detector using UsageEvents over the last 10s
+   * (guarantees Mini-Player appears even when OEM ROMs throttle AccessibilityEvents).
+   */
+  private fun detectForegroundViaUsageStats(now: Long): String? {
+    if (!hasUsageAccess()) return null
+    return try {
+      val um = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+      val events = um.queryEvents(now - 10_000L, now)
+      val ev = UsageEvents.Event()
+      var latestPkg: String? = null
+      while (events != null && events.hasNextEvent()) {
+        events.getNextEvent(ev)
+        if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && !ev.packageName.isNullOrEmpty()) {
+          latestPkg = ev.packageName
+        }
+      }
+      latestPkg
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  /**
+   * Computes today's total screen time directly from Android UsageEvents (Digital Wellbeing standard)
+   * so background Screen Time Exceeded warnings fire IMMEDIATELY even if Hadaf is never opened!
+   */
+  private fun queryTodayTotalScreenTimeMins(now: Long): Int {
+    if (!hasUsageAccess()) return 0
+    return try {
+      val um = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+      val cal = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+      }
+      val events = um.queryEvents(cal.timeInMillis, now)
+      val ev = UsageEvents.Event()
+      val resumedAt = mutableMapOf<String, Long>()
+      var totalMs = 0L
+
+      fun closeAll(ts: Long) {
+        for ((_, start) in resumedAt) {
+          if (ts > start) totalMs += (ts - start).coerceAtMost(6 * 3600_000L)
+        }
+        resumedAt.clear()
+      }
+
+      while (events != null && events.hasNextEvent()) {
+        events.getNextEvent(ev)
+        val t = ev.eventType
+        val ts = ev.timeStamp
+        if (t == UsageEvents.Event.SCREEN_NON_INTERACTIVE || t == UsageEvents.Event.DEVICE_SHUTDOWN) {
+          closeAll(ts)
+          continue
+        }
+        val pkg = ev.packageName ?: continue
+        if (pkg == packageName || isLauncherPkg(pkg) || isTransientSystemPkg(pkg)) {
+          if (t == UsageEvents.Event.ACTIVITY_RESUMED) closeAll(ts)
+          continue
+        }
+        if (t == UsageEvents.Event.ACTIVITY_RESUMED) {
+          closeAll(ts)
+          resumedAt[pkg] = ts
+        } else if (t == UsageEvents.Event.ACTIVITY_PAUSED) {
+          val start = resumedAt.remove(pkg)
+          if (start != null && ts > start) {
+            totalMs += (ts - start).coerceAtMost(6 * 3600_000L)
+          }
+        }
+      }
+      closeAll(now)
+      (totalMs / 60_000L).toInt().coerceAtLeast(0)
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  private fun formatMinutesShort(mins: Int): String {
+    val m = max(0, mins)
+    val h = m / 60
+    val r = m % 60
+    return when {
+      h > 0 && r > 0 -> "${h}h ${r}m"
+      h > 0 -> "${h}h"
+      else -> "${r}m"
+    }
   }
 
   private fun isTransientSystemPkg(pkg: String): Boolean {

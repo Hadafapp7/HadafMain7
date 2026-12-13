@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform, Vibration } from "react-native";
 
 import {
+  getPermissionStatus,
   isNativeNetworkConnected,
   isNativeSessionActive,
   KNOWN_APPS,
@@ -26,6 +27,13 @@ try {
 } catch {}
 
 const ALERT_STATE_KEY = "@hadaf/target_alerts_sent_v1";
+
+// Synchronous in-memory deduplication lock so rapid re-renders / concurrent calls
+// can NEVER fire duplicate or triple notifications at the same time!
+let inMemoryDay = "";
+let inMemoryScreenAlerted = false;
+let inMemoryDoomAlerted = false;
+let alertCheckInFlight = false;
 
 interface AlertState {
   day: string;
@@ -101,83 +109,117 @@ export async function checkAndNotifyTargetAlerts(params: {
   targetDoomScore: number | null;
 }): Promise<void> {
   if (Platform.OS === "web") return;
-  const { totalScreenMinutes, targetDailyMinutes, doomScore, targetDoomScore } = params;
-  const today = localDayKey(new Date());
-
-  let state: AlertState = {
-    day: today,
-    screenTimeAlerted: false,
-    doomScoreAlerted: false,
-  };
+  if (alertCheckInFlight) return;
+  alertCheckInFlight = true;
 
   try {
-    const raw = await AsyncStorage.getItem(ALERT_STATE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as AlertState;
-      if (parsed && parsed.day === today) {
-        state = parsed;
-      }
+    const { totalScreenMinutes, targetDailyMinutes, doomScore, targetDoomScore } = params;
+    const today = localDayKey(new Date());
+
+    if (inMemoryDay !== today) {
+      inMemoryDay = today;
+      inMemoryScreenAlerted = false;
+      inMemoryDoomAlerted = false;
     }
-  } catch {}
 
-  let changed = false;
+    let state: AlertState = {
+      day: today,
+      screenTimeAlerted: inMemoryScreenAlerted,
+      doomScoreAlerted: inMemoryDoomAlerted,
+    };
 
-  if (
-    targetDailyMinutes > 0 &&
-    totalScreenMinutes > targetDailyMinutes
-  ) {
-    // Auto-block user-selected apps if they opted into target-exceeded blocking on Analytics
     try {
-      const cfgRaw = await AsyncStorage.getItem(SCREENTIME_EXCEED_BLOCK_KEY);
-      if (cfgRaw) {
-        const cfg = JSON.parse(cfgRaw) as ScreenTimeExceedBlockConfig;
-        if (cfg?.enabled && Array.isArray(cfg.apps) && cfg.apps.length > 0 && !isNativeSessionActive()) {
-          const pkgIds = Array.from(
-            new Set(
-              cfg.apps.flatMap((name) =>
-                Object.entries(KNOWN_APPS)
-                  .filter(([, v]) => v.name.toLowerCase() === name.toLowerCase())
-                  .map(([pkg]) => pkg)
-              )
-            )
-          );
-          if (pkgIds.length > 0) {
-            const now = new Date();
-            const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
-            const minsUntilMidnight = Math.max(15, Math.ceil((midnight.getTime() - now.getTime()) / 60_000));
-            await startNativeSession(pkgIds, minsUntilMidnight);
-          }
+      const raw = await AsyncStorage.getItem(ALERT_STATE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AlertState;
+        if (parsed && parsed.day === today) {
+          state = {
+            day: today,
+            screenTimeAlerted: Boolean(parsed.screenTimeAlerted || inMemoryScreenAlerted),
+            doomScoreAlerted: Boolean(parsed.doomScoreAlerted || inMemoryDoomAlerted),
+          };
         }
       }
     } catch {}
 
-    if (!state.screenTimeAlerted) {
-      state.screenTimeAlerted = true;
-      changed = true;
-      await fireAlertNotification(
-        "⚠️ Screen Time Target Exceeded",
-        `You've spent ${fmtMins(totalScreenMinutes)} on social/gaming apps today — past your ${fmtMins(targetDailyMinutes)} daily limit. Lock in a Focus Session!`
-      );
+    // On Android, when HadafAccessibilityService is enabled, the native background engine ALREADY fires
+    // immediate single-popup + 3x vibration warnings the instant the limit is crossed (even when Hadaf is closed).
+    // Skipping duplicate JS alert notifications prevents double/triple warnings!
+    const nativeA11yHandlesAlerts =
+      Platform.OS === "android" && getPermissionStatus().hasAccessibilityPermission;
+
+    let changed = false;
+
+    if (targetDailyMinutes > 0 && totalScreenMinutes > targetDailyMinutes) {
+      // Auto-block user-selected apps if they opted into target-exceeded blocking on Analytics
+      try {
+        const cfgRaw = await AsyncStorage.getItem(SCREENTIME_EXCEED_BLOCK_KEY);
+        if (cfgRaw) {
+          const cfg = JSON.parse(cfgRaw) as ScreenTimeExceedBlockConfig;
+          if (cfg?.enabled && Array.isArray(cfg.apps) && cfg.apps.length > 0 && !isNativeSessionActive()) {
+            const pkgIds = Array.from(
+              new Set(
+                cfg.apps.flatMap((name) =>
+                  Object.entries(KNOWN_APPS)
+                    .filter(([, v]) => v.name.toLowerCase() === name.toLowerCase())
+                    .map(([pkg]) => pkg)
+                )
+              )
+            );
+            if (pkgIds.length > 0) {
+              const now = new Date();
+              const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
+              const minsUntilMidnight = Math.max(15, Math.ceil((midnight.getTime() - now.getTime()) / 60_000));
+              await startNativeSession(pkgIds, minsUntilMidnight);
+            }
+          }
+        }
+      } catch {}
+
+      if (!state.screenTimeAlerted && !inMemoryScreenAlerted) {
+        inMemoryScreenAlerted = true;
+        state.screenTimeAlerted = true;
+        changed = true;
+        // Persist BEFORE firing so no race can ever double-fire
+        try {
+          await AsyncStorage.setItem(ALERT_STATE_KEY, JSON.stringify(state));
+        } catch {}
+        if (!nativeA11yHandlesAlerts) {
+          await fireAlertNotification(
+            "⚠️ Screen Time Target Exceeded",
+            `You've spent ${fmtMins(totalScreenMinutes)} today — past your ${fmtMins(targetDailyMinutes)} daily limit. Lock in a Focus Session!`
+          );
+        }
+      }
     }
-  }
 
-  if (
-    targetDoomScore !== null &&
-    targetDoomScore > 0 &&
-    doomScore > targetDoomScore &&
-    !state.doomScoreAlerted
-  ) {
-    state.doomScoreAlerted = true;
-    changed = true;
-    await fireAlertNotification(
-      "🔥 DoomScore Limit Exceeded",
-      `Your DoomScore reached ${doomScore} pts today, exceeding your target of ≤ ${targetDoomScore} pts. Put your phone down and protect your focus!`
-    );
-  }
+    if (
+      targetDoomScore !== null &&
+      targetDoomScore > 0 &&
+      doomScore > targetDoomScore &&
+      !state.doomScoreAlerted &&
+      !inMemoryDoomAlerted
+    ) {
+      inMemoryDoomAlerted = true;
+      state.doomScoreAlerted = true;
+      changed = true;
+      try {
+        await AsyncStorage.setItem(ALERT_STATE_KEY, JSON.stringify(state));
+      } catch {}
+      if (!nativeA11yHandlesAlerts) {
+        await fireAlertNotification(
+          "🔥 DoomScore Limit Exceeded",
+          `Your DoomScore reached ${doomScore} pts today, exceeding your target of ≤ ${targetDoomScore} pts. Put your phone down and protect your focus!`
+        );
+      }
+    }
 
-  if (changed) {
-    try {
-      await AsyncStorage.setItem(ALERT_STATE_KEY, JSON.stringify(state));
-    } catch {}
+    if (changed) {
+      try {
+        await AsyncStorage.setItem(ALERT_STATE_KEY, JSON.stringify(state));
+      } catch {}
+    }
+  } finally {
+    alertCheckInFlight = false;
   }
 }

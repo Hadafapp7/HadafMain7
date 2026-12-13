@@ -63,6 +63,12 @@ class AppBlockerModule : Module() {
     const val KEY_ACTIVE      = "sessionActive"
     const val KEY_BLOCKED     = "blockedPackages"
     const val KEY_SESSION_END = "sessionEndMs"
+    // Dedicated Goal Session state (strictly separate from Focus Session!)
+    const val KEY_GOAL_ACTIVE   = "goalSessionActive"
+    const val KEY_GOAL_BLOCKED  = "goalBlockedPackages"
+    const val KEY_GOAL_END      = "goalSessionEndMs"
+    const val KEY_GOAL_TITLE    = "goalSessionTitle"
+    const val KEY_SCREENTIME_WARNED_DAY = "screenTimeWarnedDayStr"
     // JSON array of upcoming blocking windows, e.g. [{"start":1700000000000,"end":1700003600000,"pkgs":["com.instagram.android"]}]
     // Written by JS (goal schedules) and enforced by HadafAccessibilityService even if the app process is dead.
     const val KEY_SCHEDULED   = "scheduledBlocks"
@@ -263,6 +269,60 @@ class AppBlockerModule : Module() {
         HadafAccessibilityService.instance?.onSessionStopped()
       }
       Unit
+    }
+
+    // ── Dedicated Goal Session management (strictly separate from Focus Session!) ──
+    Function("startGoalSession") { packageNames: List<String>, durationMinutes: Int, goalTitle: String ->
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val safeMins = durationMinutes.coerceAtLeast(1)
+        val endMs = System.currentTimeMillis() + safeMins * 60_000L
+        val pkgSet = HashSet<String>(packageNames)
+        prefs(ctx).edit()
+          .remove(KEY_GOAL_BLOCKED)
+          .commit()
+        prefs(ctx).edit()
+          .putBoolean(KEY_GOAL_ACTIVE, true)
+          .putStringSet(KEY_GOAL_BLOCKED, pkgSet)
+          .putLong(KEY_GOAL_END, endMs)
+          .putString(KEY_GOAL_TITLE, goalTitle.ifEmpty { "Goal Session" })
+          .commit()
+        HadafAccessibilityService.instance?.onGoalSessionStarted(pkgSet, endMs, goalTitle.ifEmpty { "Goal Session" })
+        HadafNotificationListenerService.instance?.purgeBlockedNotifications()
+      }
+      Unit
+    }
+
+    Function("stopGoalSession") {
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        prefs(ctx).edit()
+          .putBoolean(KEY_GOAL_ACTIVE, false)
+          .remove(KEY_GOAL_BLOCKED)
+          .putLong(KEY_GOAL_END, 0L)
+          .remove(KEY_GOAL_TITLE)
+          .commit()
+        HadafAccessibilityService.instance?.onGoalSessionStopped()
+      }
+      Unit
+    }
+
+    Function("isGoalSessionActive") {
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        false
+      } else {
+        val p = prefs(ctx)
+        val now = System.currentTimeMillis()
+        val active = p.getBoolean(KEY_GOAL_ACTIVE, false)
+        val end = p.getLong(KEY_GOAL_END, 0L)
+        if (active && end > now) {
+          true
+        } else {
+          // Also check if a background scheduled goal window is active right now
+          HadafAccessibilityService.instance?.hasActiveScheduledGoalWindowNow(now) ?: false
+        }
+      }
     }
 
     Function("isSessionActive") {
@@ -803,6 +863,19 @@ class AppBlockerModule : Module() {
           p.edit().putFloat(KEY_DOOM_SCORE, clamped).apply()
           HadafAccessibilityService.instance?.syncDoomScoreFloor(clamped)
         }
+      }
+      Unit
+    }
+
+    Function("resetDoomScoreForNewUser") {
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        prefs(ctx).edit()
+          .putString(KEY_DOOM_DAY, todayDateStr())
+          .putFloat(KEY_DOOM_SCORE, 0f)
+          .putInt(KEY_DOOM_STRIKES, 0)
+          .commit()
+        HadafAccessibilityService.instance?.resetDoomScoreOnly()
       }
       Unit
     }

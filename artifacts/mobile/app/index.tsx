@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { customFetch } from "@workspace/api-client-react";
 import { useOnboarding } from "@/lib/onboarding";
 import AppLoadingScreen from "@/components/AppLoadingScreen";
-import { getNativePenaltyStatus, isNativeSessionActive } from "../modules/hadaf-native/src";
+import { getNativePenaltyStatus, isNativeGoalSessionActive, isNativeSessionActive } from "../modules/hadaf-native/src";
 
 export default function Index() {
   const { isLoaded, isSignedIn } = useAuth();
@@ -71,10 +71,13 @@ export default function Index() {
     return <Redirect href="/complete-profile" />;
   }
 
-  // Route straight to Penalty or Focus Timer on cold start — zero redirect fighting!
+  // Route straight to Penalty, Goal Session, or Focus Timer on cold start — zero confusion!
   const pen = getNativePenaltyStatus();
   if (pen.active && pen.remainingMs > 0) {
     return <Redirect href={"/penalty" as any} />;
+  }
+  if (isNativeGoalSessionActive()) {
+    return <Redirect href={"/(tabs)/goals" as any} />;
   }
   if (isNativeSessionActive() || hasPersistedFocus) {
     return <Redirect href={"/(tabs)/focus" as any} />;

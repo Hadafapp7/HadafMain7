@@ -25,7 +25,7 @@ import { customFetch, setAuthTokenGetter, setBaseUrl } from "@workspace/api-clie
 import { SubscriptionProvider } from "@/hooks/useSubscription";
 import { AppDialogProvider } from "@/components/AppDialog";
 import { OnboardingProvider, useOnboarding } from "@/lib/onboarding";
-import { getNativePenaltyStatus, isNativeSessionActive } from "../modules/hadaf-native/src";
+import { getNativePenaltyStatus, isNativeGoalSessionActive, isNativeSessionActive } from "../modules/hadaf-native/src";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -143,7 +143,15 @@ function RootLayoutNav() {
         return;
       }
 
-      // 2. Active or recently finished Focus Session (survives removing Hadaf from recents & offline!)
+      // 2. Active Goal Session (strictly separate from Focus Session -> route straight to /(tabs)/goals!)
+      if (isNativeGoalSessionActive()) {
+        if (pathname !== "/goals" && pathname !== "/(tabs)/goals") {
+          router.replace("/(tabs)/goals" as any);
+        }
+        return;
+      }
+
+      // 3. Active or recently finished Focus Session (survives removing Hadaf from recents & offline!)
       let hasFocusSession = isNativeSessionActive();
       if (!hasFocusSession) {
         try {
@@ -227,6 +235,8 @@ function RootLayoutNav() {
       const pen = getNativePenaltyStatus();
       if (pen.active && pen.remainingMs > 0) {
         router.replace("/penalty" as any);
+      } else if (isNativeGoalSessionActive()) {
+        router.replace("/(tabs)/goals" as any);
       } else if (isNativeSessionActive()) {
         router.replace("/(tabs)/focus" as any);
       } else {

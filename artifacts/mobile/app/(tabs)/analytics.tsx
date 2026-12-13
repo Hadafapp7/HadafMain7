@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { HadafInlineLoader } from "@/components/AppLoadingScreen";
+import { CardSkeleton } from "@/components/CardSkeletonLoader";
 import { useColors } from "@/hooks/useColors";
 import {
   computePeriodInsights,
@@ -1928,9 +1929,11 @@ export default function AnalyticsScreen() {
           <Text style={[styles.headerTitle, { color: colors.onSurface }]}>ANALYTICS</Text>
         </Animated.View>
 
-        {isLoading ? (
-          <View style={styles.loadingContainer}>
-            <HadafInlineLoader message="Analyzing your focus & goals..." />
+        {isLoading || refreshing ? (
+          <View style={{ gap: 14, paddingTop: 4 }}>
+            <CardSkeleton showMedia rows={2} />
+            <CardSkeleton rows={3} />
+            <CardSkeleton rows={3} />
           </View>
         ) : (
           <>
