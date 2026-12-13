@@ -679,16 +679,59 @@ export function computePeriodInsights(
   };
 }
 
-const targetListeners = new Set<(val: number) => void>();
-let cachedTargetMin = DEFAULT_TARGET_MIN;
+const TARGET_LOCKED_DAY_KEY = "hadaf_daily_target_locked_day_v1";
 
-export function useTargetMinutes(): [number, (v: number) => void] {
+/** Returns true if a daily target was already locked earlier today (unlocks automatically tomorrow). */
+export function isTargetLockedForDay(
+  lockedDay: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  return Boolean(lockedDay && lockedDay === localDayKey(now));
+}
+
+/** Pure daily-target lock resolver (used by both DoomScore target and Screen Time target). */
+export function resolveDailyTargetUpdate(opts: {
+  currentTarget: number;
+  nextTarget: number;
+  lockedDay: string | null | undefined;
+  min: number;
+  max: number;
+  now?: Date;
+}): { allowed: boolean; target: number; lockedDay: string | null } {
+  const now = opts.now ?? new Date();
+  const today = localDayKey(now);
+  if (isTargetLockedForDay(opts.lockedDay, now)) {
+    return {
+      allowed: false,
+      target: opts.currentTarget,
+      lockedDay: opts.lockedDay ?? today,
+    };
+  }
+  const clamped = Math.min(opts.max, Math.max(opts.min, Math.round(opts.nextTarget)));
+  return {
+    allowed: true,
+    target: clamped,
+    lockedDay: today,
+  };
+}
+
+const targetListeners = new Set<(val: number) => void>();
+const targetLockListeners = new Set<(day: string | null) => void>();
+let cachedTargetMin = DEFAULT_TARGET_MIN;
+let cachedTargetLockedDay: string | null = null;
+
+export function useTargetMinutes(): [number, (v: number) => boolean, boolean] {
   const [target, setTarget] = useState(cachedTargetMin);
+  const [lockedDay, setLockedDay] = useState<string | null>(cachedTargetLockedDay);
 
   useEffect(() => {
     targetListeners.add(setTarget);
-    AsyncStorage.getItem(TARGET_KEY)
-      .then((v) => {
+    targetLockListeners.add(setLockedDay);
+    Promise.all([
+      AsyncStorage.getItem(TARGET_KEY),
+      AsyncStorage.getItem(TARGET_LOCKED_DAY_KEY),
+    ])
+      .then(([v, savedLockDay]) => {
         const n = v ? parseInt(v, 10) : NaN;
         if (!Number.isNaN(n)) {
           const clamped = Math.min(MAX_TARGET, Math.max(MIN_TARGET, n));
@@ -696,20 +739,40 @@ export function useTargetMinutes(): [number, (v: number) => void] {
           setTarget(clamped);
           setNativeScreenTimeTarget(clamped);
         }
+        const validLockDay = isTargetLockedForDay(savedLockDay) ? savedLockDay : null;
+        cachedTargetLockedDay = validLockDay;
+        setLockedDay(validLockDay);
       })
       .catch(() => {});
     return () => {
       targetListeners.delete(setTarget);
+      targetLockListeners.delete(setLockedDay);
     };
   }, []);
 
-  const update = useCallback((v: number) => {
-    const clamped = Math.min(MAX_TARGET, Math.max(MIN_TARGET, v));
-    cachedTargetMin = clamped;
-    targetListeners.forEach((fn) => fn(clamped));
-    setNativeScreenTimeTarget(clamped);
-    AsyncStorage.setItem(TARGET_KEY, String(clamped)).catch(() => {});
+  const isLockedToday = isTargetLockedForDay(lockedDay);
+
+  const update = useCallback((v: number): boolean => {
+    const res = resolveDailyTargetUpdate({
+      currentTarget: cachedTargetMin,
+      nextTarget: v,
+      lockedDay: cachedTargetLockedDay,
+      min: MIN_TARGET,
+      max: MAX_TARGET,
+    });
+    if (!res.allowed) return false;
+
+    cachedTargetMin = res.target;
+    cachedTargetLockedDay = res.lockedDay;
+    targetListeners.forEach((fn) => fn(res.target));
+    targetLockListeners.forEach((fn) => fn(res.lockedDay));
+    setNativeScreenTimeTarget(res.target);
+    AsyncStorage.setItem(TARGET_KEY, String(res.target)).catch(() => {});
+    if (res.lockedDay) {
+      AsyncStorage.setItem(TARGET_LOCKED_DAY_KEY, res.lockedDay).catch(() => {});
+    }
+    return true;
   }, []);
 
-  return [target, update];
+  return [target, update, isLockedToday];
 }

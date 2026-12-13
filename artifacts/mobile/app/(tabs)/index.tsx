@@ -50,9 +50,11 @@ import {
   computeDoomScoreFromApps,
   isCoreDoomScoreApp,
   isSocialOrGameApp,
+  isTargetLockedForDay,
   localDayKey,
   MAX_TARGET,
   MIN_TARGET,
+  resolveDailyTargetUpdate,
   TARGET_STEP,
   useTargetMinutes,
 } from "@/lib/usageStats";
@@ -706,6 +708,7 @@ function UsageOptInModal({ visible, onClose, onEnable, enabling }: {
 // ─── Target DoomScore Modal (Max 1.5 hours / 90 mins cap) ──────────────────────
 
 const DOOM_TARGET_STORAGE_KEY = "@hadaf/target_doom_score_v1";
+const DOOM_TARGET_LOCKED_DAY_KEY = "@hadaf/target_doom_score_locked_day_v1";
 const MAX_DOOM_TARGET = 90; // 1.5 hours (90 mins / 90 pts max)
 const DOOM_PRESETS = [30, 45, 60, 75, 90];
 
@@ -713,12 +716,14 @@ function TargetDoomScoreModal({
   visible,
   currentTarget,
   currentDoomScore,
+  lockedToday,
   onSave,
   onClose,
 }: {
   visible: boolean;
   currentTarget: number | null;
   currentDoomScore: number;
+  lockedToday: boolean;
   onSave: (target: number) => void;
   onClose: () => void;
 }) {
@@ -743,7 +748,7 @@ function TargetDoomScoreModal({
         >
           <View style={styles.goalsSheetHeader}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <MaterialIcons name="speed" size={20} color="#000" />
+              <MaterialIcons name={lockedToday ? "lock" : "speed"} size={20} color="#000" />
               <Text style={styles.goalsSheetTitle}>TARGET DOOMSCORE</Text>
             </View>
             <TouchableOpacity onPress={onClose} hitSlop={14}>
@@ -751,17 +756,39 @@ function TargetDoomScoreModal({
             </TouchableOpacity>
           </View>
 
-          {/* Info about continuous DoomScore & 1.5h cap */}
+          {/* Accurate current DoomScore logic */}
           <View style={styles.doomInfoBox}>
             <Text style={styles.doomInfoText}>
-              DoomScore rises continuously while you scroll social media (+1/min) and drops when you step away. Max target is capped at 1h 30m (90 pts). Exceeding it triggers a 1-min quit warning &amp; penalty lock.
+              DoomScore increases as you spend time on social media (Instagram, Snapchat, Facebook, X) and never decreases on its own during the day. Exceeding your target (max 1h 30m / 90 pts) triggers a 1-min warning &amp; Cool Down (30m → 1h → 3h), resetting DoomScore to 30 / 50 / 70 — and fully resets to 0 at midnight.
             </Text>
           </View>
 
-          {/* Stepper (capped strictly at 90 = 1.5 hours) */}
-          <View style={styles.doomStepperRow}>
+          {lockedToday ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                backgroundColor: "#F4F4F5",
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                borderWidth: 1,
+                borderColor: "#E4E4E7",
+              }}
+            >
+              <MaterialIcons name="lock" size={16} color="#0B0D14" />
+              <Text style={{ flex: 1, fontSize: 12, fontFamily: "Inter_600SemiBold", color: "#0B0D14", lineHeight: 16 }}>
+                Target locked for today. You can update it again tomorrow.
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Stepper (capped strictly at 90 = 1.5 hours; disabled when locked for today) */}
+          <View style={[styles.doomStepperRow, lockedToday && { opacity: 0.45 }]}>
             <TouchableOpacity
-              style={styles.doomStepperBtn}
+              style={[styles.doomStepperBtn, (lockedToday || draft <= 15) && { opacity: 0.35 }]}
+              disabled={lockedToday || draft <= 15}
               onPress={() => {
                 Haptics.selectionAsync();
                 setDraft((v) => Math.max(15, v - 5));
@@ -773,12 +800,14 @@ function TargetDoomScoreModal({
 
             <View style={{ alignItems: "center", minWidth: 120 }}>
               <Text style={styles.doomTargetBigNum}>{formatDuration(draft)}</Text>
-              <Text style={styles.doomTargetUnit}>MAX {draft} PTS · CAP 1.5H</Text>
+              <Text style={styles.doomTargetUnit}>
+                {lockedToday ? `LOCKED TODAY · ${draft} PTS` : `MAX ${draft} PTS · CAP 1.5H`}
+              </Text>
             </View>
 
             <TouchableOpacity
-              style={[styles.doomStepperBtn, draft >= MAX_DOOM_TARGET && { opacity: 0.35 }]}
-              disabled={draft >= MAX_DOOM_TARGET}
+              style={[styles.doomStepperBtn, (lockedToday || draft >= MAX_DOOM_TARGET) && { opacity: 0.35 }]}
+              disabled={lockedToday || draft >= MAX_DOOM_TARGET}
               onPress={() => {
                 Haptics.selectionAsync();
                 setDraft((v) => Math.min(MAX_DOOM_TARGET, v + 5));
@@ -790,12 +819,13 @@ function TargetDoomScoreModal({
           </View>
 
           {/* Quick presets */}
-          <View style={styles.doomPresetsRow}>
+          <View style={[styles.doomPresetsRow, lockedToday && { opacity: 0.45 }]}>
             {DOOM_PRESETS.map((p) => {
               const active = draft === p;
               return (
                 <TouchableOpacity
                   key={p}
+                  disabled={lockedToday}
                   style={[styles.doomPresetChip, active && styles.doomPresetChipActive]}
                   onPress={() => {
                     Haptics.selectionAsync();
@@ -815,16 +845,28 @@ function TargetDoomScoreModal({
             Current DoomScore: <Text style={{ fontFamily: "Inter_700Bold", color: currentDoomScore <= draft ? "#16a34a" : "#dc2626" }}>{currentDoomScore} pts</Text> ({currentDoomScore <= draft ? "Within Target" : "Above Target"})
           </Text>
 
+          {!lockedToday ? (
+            <Text style={{ fontSize: 11.5, fontFamily: "Inter_500Medium", color: "#71717A", textAlign: "center" }}>
+              Once set, your DoomScore target stays locked for the rest of today.
+            </Text>
+          ) : null}
+
           <TouchableOpacity
-            style={styles.logSubmitBtn}
+            style={[styles.logSubmitBtn, lockedToday && { backgroundColor: "#E4E4E7" }]}
             activeOpacity={0.85}
             onPress={() => {
+              if (lockedToday) {
+                onClose();
+                return;
+              }
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               onSave(Math.min(MAX_DOOM_TARGET, draft));
               onClose();
             }}
           >
-            <Text style={styles.logSubmitBtnText}>SET TARGET (≤ {formatDuration(draft)})</Text>
+            <Text style={[styles.logSubmitBtnText, lockedToday && { color: "#0B0D14" }]}>
+              {lockedToday ? "LOCKED FOR TODAY · CLOSE" : `SET & LOCK TARGET (≤ ${formatDuration(draft)})`}
+            </Text>
           </TouchableOpacity>
         </View>
       </TouchableOpacity>
@@ -832,7 +874,7 @@ function TargetDoomScoreModal({
   );
 }
 
-// ─── Target Screen Time Modal (Max 5 hours / 300 mins cap, synced with Analytics & Mini-Player) ───
+// ─── Target Screen Time Modal (Max 5 hours / 300 mins cap, locked once set per day) ───
 
 const SCREEN_TIME_PRESETS = [60, 120, 180, 240, 300];
 
@@ -840,12 +882,14 @@ function TargetScreenTimeModal({
   visible,
   currentTarget,
   currentScreenMinutes,
+  lockedToday,
   onSave,
   onClose,
 }: {
   visible: boolean;
   currentTarget: number;
   currentScreenMinutes: number;
+  lockedToday: boolean;
   onSave: (targetMinutes: number) => void;
   onClose: () => void;
 }) {
@@ -870,7 +914,7 @@ function TargetScreenTimeModal({
         >
           <View style={styles.goalsSheetHeader}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <MaterialIcons name="schedule" size={20} color="#000" />
+              <MaterialIcons name={lockedToday ? "lock" : "schedule"} size={20} color="#000" />
               <Text style={styles.goalsSheetTitle}>TARGET SCREEN TIME</Text>
             </View>
             <TouchableOpacity onPress={onClose} hitSlop={14}>
@@ -880,14 +924,35 @@ function TargetScreenTimeModal({
 
           <View style={styles.doomInfoBox}>
             <Text style={styles.doomInfoText}>
-              Set your daily screen time limit across all apps (max 5h). Syncs automatically with Analytics and the floating Hadaf mini-player.
+              Set your daily screen time limit across all apps (max 5h). Syncs automatically with Analytics and the floating Hadaf mini-player. Once set, it cannot be changed for the rest of the day.
             </Text>
           </View>
 
-          <View style={styles.doomStepperRow}>
+          {lockedToday ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                backgroundColor: "#F4F4F5",
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                borderWidth: 1,
+                borderColor: "#E4E4E7",
+              }}
+            >
+              <MaterialIcons name="lock" size={16} color="#0B0D14" />
+              <Text style={{ flex: 1, fontSize: 12, fontFamily: "Inter_600SemiBold", color: "#0B0D14", lineHeight: 16 }}>
+                Target locked for today. You can update it again tomorrow.
+              </Text>
+            </View>
+          ) : null}
+
+          <View style={[styles.doomStepperRow, lockedToday && { opacity: 0.45 }]}>
             <TouchableOpacity
-              style={[styles.doomStepperBtn, draft <= MIN_TARGET && { opacity: 0.35 }]}
-              disabled={draft <= MIN_TARGET}
+              style={[styles.doomStepperBtn, (lockedToday || draft <= MIN_TARGET) && { opacity: 0.35 }]}
+              disabled={lockedToday || draft <= MIN_TARGET}
               onPress={() => {
                 Haptics.selectionAsync();
                 setDraft((v) => Math.max(MIN_TARGET, v - TARGET_STEP));
@@ -899,12 +964,14 @@ function TargetScreenTimeModal({
 
             <View style={{ alignItems: "center", minWidth: 120 }}>
               <Text style={styles.doomTargetBigNum}>{formatDuration(draft)}</Text>
-              <Text style={styles.doomTargetUnit}>DAILY LIMIT · CAP 5H</Text>
+              <Text style={styles.doomTargetUnit}>
+                {lockedToday ? "LOCKED TODAY · CAP 5H" : "DAILY LIMIT · CAP 5H"}
+              </Text>
             </View>
 
             <TouchableOpacity
-              style={[styles.doomStepperBtn, draft >= MAX_TARGET && { opacity: 0.35 }]}
-              disabled={draft >= MAX_TARGET}
+              style={[styles.doomStepperBtn, (lockedToday || draft >= MAX_TARGET) && { opacity: 0.35 }]}
+              disabled={lockedToday || draft >= MAX_TARGET}
               onPress={() => {
                 Haptics.selectionAsync();
                 setDraft((v) => Math.min(MAX_TARGET, v + TARGET_STEP));
@@ -915,12 +982,13 @@ function TargetScreenTimeModal({
             </TouchableOpacity>
           </View>
 
-          <View style={styles.doomPresetsRow}>
+          <View style={[styles.doomPresetsRow, lockedToday && { opacity: 0.45 }]}>
             {SCREEN_TIME_PRESETS.map((p) => {
               const active = draft === p;
               return (
                 <TouchableOpacity
                   key={p}
+                  disabled={lockedToday}
                   style={[styles.doomPresetChip, active && styles.doomPresetChipActive]}
                   onPress={() => {
                     Haptics.selectionAsync();
@@ -945,15 +1013,21 @@ function TargetScreenTimeModal({
           </Text>
 
           <TouchableOpacity
-            style={styles.logSubmitBtn}
+            style={[styles.logSubmitBtn, lockedToday && { backgroundColor: "#E4E4E7" }]}
             activeOpacity={0.85}
             onPress={() => {
+              if (lockedToday) {
+                onClose();
+                return;
+              }
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               onSave(Math.min(MAX_TARGET, Math.max(MIN_TARGET, draft)));
               onClose();
             }}
           >
-            <Text style={styles.logSubmitBtnText}>SET DAILY TARGET ({formatDuration(draft)})</Text>
+            <Text style={[styles.logSubmitBtnText, lockedToday && { color: "#0B0D14" }]}>
+              {lockedToday ? "LOCKED FOR TODAY · CLOSE" : `SET & LOCK TARGET (${formatDuration(draft)})`}
+            </Text>
           </TouchableOpacity>
         </View>
       </TouchableOpacity>
@@ -1254,10 +1328,11 @@ export default function HomeScreen() {
   const [showDoomTargetModal, setShowDoomTargetModal] = useState(false);
   const [showScreenTargetModal, setShowScreenTargetModal] = useState(false);
   const [targetDoomScore, setTargetDoomScore] = useState<number | null>(null);
+  const [doomTargetLockedDay, setDoomTargetLockedDay] = useState<string | null>(null);
   const [refreshAnimKey, setRefreshAnimKey] = useState(0);
   const [localGoalsBackup, setLocalGoalsBackup] = useState<Goal[]>([]);
   const [dismissedGoalIds, setDismissedGoalIds] = useState<string[]>([]);
-  const [targetDailyMinutes, setTargetDailyMinutes] = useTargetMinutes();
+  const [targetDailyMinutes, setTargetDailyMinutes, isScreenTargetLockedToday] = useTargetMinutes();
 
   const loadLocalGoalSyncState = React.useCallback(async () => {
     try {
@@ -1282,14 +1357,20 @@ export default function HomeScreen() {
   const activeDayRef = React.useRef<string>(localDayKey(new Date()));
 
   useEffect(() => {
-    AsyncStorage.getItem(DOOM_TARGET_STORAGE_KEY)
-      .then((val) => {
+    Promise.all([
+      AsyncStorage.getItem(DOOM_TARGET_STORAGE_KEY),
+      AsyncStorage.getItem(DOOM_TARGET_LOCKED_DAY_KEY),
+    ])
+      .then(([val, lockedDay]) => {
         if (val) {
           const num = Math.min(MAX_DOOM_TARGET, parseInt(val, 10));
           if (!isNaN(num) && num > 0) {
             setTargetDoomScore(num);
             setNativeDoomScoreTarget(num);
           }
+        }
+        if (isTargetLockedForDay(lockedDay)) {
+          setDoomTargetLockedDay(lockedDay);
         }
       })
       .catch(() => {});
@@ -1315,11 +1396,24 @@ export default function HomeScreen() {
     return () => clearInterval(doomPoll);
   }, [loadLocalGoalSyncState]);
 
+  const isDoomTargetLockedToday = isTargetLockedForDay(doomTargetLockedDay);
+
   const handleSaveTargetDoomScore = (target: number) => {
-    const clamped = Math.max(15, Math.min(MAX_DOOM_TARGET, target));
-    setTargetDoomScore(clamped);
-    setNativeDoomScoreTarget(clamped);
-    AsyncStorage.setItem(DOOM_TARGET_STORAGE_KEY, String(clamped)).catch(() => {});
+    const res = resolveDailyTargetUpdate({
+      currentTarget: targetDoomScore ?? 60,
+      nextTarget: target,
+      lockedDay: doomTargetLockedDay,
+      min: 15,
+      max: MAX_DOOM_TARGET,
+    });
+    if (!res.allowed) return;
+    setTargetDoomScore(res.target);
+    setDoomTargetLockedDay(res.lockedDay);
+    setNativeDoomScoreTarget(res.target);
+    AsyncStorage.setItem(DOOM_TARGET_STORAGE_KEY, String(res.target)).catch(() => {});
+    if (res.lockedDay) {
+      AsyncStorage.setItem(DOOM_TARGET_LOCKED_DAY_KEY, res.lockedDay).catch(() => {});
+    }
   };
 
   // Native device usage state
@@ -2011,6 +2105,7 @@ export default function HomeScreen() {
         visible={showDoomTargetModal}
         currentTarget={targetDoomScore}
         currentDoomScore={doomScore}
+        lockedToday={isDoomTargetLockedToday}
         onSave={handleSaveTargetDoomScore}
         onClose={() => setShowDoomTargetModal(false)}
       />
@@ -2018,7 +2113,8 @@ export default function HomeScreen() {
         visible={showScreenTargetModal}
         currentTarget={targetDailyMinutes}
         currentScreenMinutes={totalScreenMinutes}
-        onSave={(mins) => setTargetDailyMinutes(mins)}
+        lockedToday={isScreenTargetLockedToday}
+        onSave={(mins) => { setTargetDailyMinutes(mins); }}
         onClose={() => setShowScreenTargetModal(false)}
       />
       <SelectAppsModal

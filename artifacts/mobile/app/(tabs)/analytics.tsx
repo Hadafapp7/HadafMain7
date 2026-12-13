@@ -1166,14 +1166,21 @@ function GoalTrackerBlock({
   tracker,
   range,
   onTargetChange,
+  lockedToday,
 }: {
   tracker: PeriodGoalTracker;
   range: PeriodRange;
   onTargetChange: (v: number) => void;
+  lockedToday: boolean;
 }) {
   const colors = useColors();
   const [blockOnExceed, setBlockOnExceed] = useState(false);
   const [exceedApps, setExceedApps] = useState<string[]>(["Instagram", "YouTube", "Snapchat"]);
+  const [draftTarget, setDraftTarget] = useState<number>(tracker.targetPerDay);
+
+  useEffect(() => {
+    setDraftTarget(tracker.targetPerDay);
+  }, [tracker.targetPerDay, lockedToday]);
 
   useEffect(() => {
     AsyncStorage.getItem(SCREENTIME_EXCEED_BLOCK_KEY)
@@ -1220,27 +1227,76 @@ function GoalTrackerBlock({
           </Text>
         </View>
 
-        {/* Target Stepper (compact & flexShrink: 0 so it always fits inside the card) */}
-        <View style={[styles.targetStepper, { backgroundColor: colors.surfaceContainerHigh, flexShrink: 0 }]}>
-          <TouchableOpacity
-            hitSlop={8}
-            onPress={() => onTargetChange(Math.max(MIN_TARGET, tracker.targetPerDay - TARGET_STEP))}
-            style={styles.stepperBtn}
+        {/* Target Stepper (locked for the rest of today once saved; unlocks automatically tomorrow) */}
+        {lockedToday ? (
+          <View
+            style={[
+              styles.targetStepper,
+              { backgroundColor: colors.surfaceContainerHigh, flexShrink: 0, paddingHorizontal: 10, gap: 5 },
+            ]}
           >
-            <MaterialIcons name="remove" size={14} color={colors.onSurface} />
-          </TouchableOpacity>
-          <Text style={[styles.targetValueText, { color: colors.onSurface }]} numberOfLines={1}>
-            {fmtShort(tracker.targetPerDay)}/d
-          </Text>
-          <TouchableOpacity
-            hitSlop={8}
-            onPress={() => onTargetChange(Math.min(MAX_TARGET, tracker.targetPerDay + TARGET_STEP))}
-            style={styles.stepperBtn}
-          >
-            <MaterialIcons name="add" size={14} color={colors.onSurface} />
-          </TouchableOpacity>
-        </View>
+            <MaterialIcons name="lock" size={13} color={colors.outline} />
+            <Text style={[styles.targetValueText, { color: colors.onSurface }]} numberOfLines={1}>
+              {fmtShort(tracker.targetPerDay)}/d
+            </Text>
+          </View>
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <View style={[styles.targetStepper, { backgroundColor: colors.surfaceContainerHigh, flexShrink: 0 }]}>
+              <TouchableOpacity
+                hitSlop={8}
+                disabled={draftTarget <= MIN_TARGET}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setDraftTarget((v) => Math.max(MIN_TARGET, v - TARGET_STEP));
+                }}
+                style={[styles.stepperBtn, draftTarget <= MIN_TARGET && { opacity: 0.35 }]}
+              >
+                <MaterialIcons name="remove" size={14} color={colors.onSurface} />
+              </TouchableOpacity>
+              <Text style={[styles.targetValueText, { color: colors.onSurface }]} numberOfLines={1}>
+                {fmtShort(draftTarget)}/d
+              </Text>
+              <TouchableOpacity
+                hitSlop={8}
+                disabled={draftTarget >= MAX_TARGET}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setDraftTarget((v) => Math.min(MAX_TARGET, v + TARGET_STEP));
+                }}
+                style={[styles.stepperBtn, draftTarget >= MAX_TARGET && { opacity: 0.35 }]}
+              >
+                <MaterialIcons name="add" size={14} color={colors.onSurface} />
+              </TouchableOpacity>
+            </View>
+            {draftTarget !== tracker.targetPerDay && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => {
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  onTargetChange(draftTarget);
+                }}
+                style={{
+                  backgroundColor: "#0B0D14",
+                  borderRadius: 10,
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                }}
+              >
+                <Text style={{ color: "#FFFFFF", fontSize: 11.5, fontFamily: "Inter_700Bold" }}>
+                  Lock
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
       </View>
+
+      {lockedToday ? (
+        <Text style={{ fontSize: 11, fontFamily: "Inter_500Medium", color: colors.outline, marginTop: 4 }}>
+          Daily target locked for today · unlocks tomorrow
+        </Text>
+      ) : null}
 
       {/* Simple Graph Container */}
       <View style={{ height: chartH + 34, marginTop: 12, position: "relative" }}>
@@ -1649,7 +1705,7 @@ export default function AnalyticsScreen() {
   const { data: rawSummary, isLoading: loadingSummary, refetch: refetchSummary } = useGetAppUsageSummary();
   const summary = Array.isArray(rawSummary) ? rawSummary : [];
 
-  const [targetMin, setTargetMin] = useTargetMinutes();
+  const [targetMin, setTargetMin, isTargetLockedToday] = useTargetMinutes();
   const { data: rawSessions, refetch: refetchSessions } = useListFocusSessions();
   const sessions = Array.isArray(rawSessions) ? rawSessions : [];
   const { data: rawGoals, refetch: refetchGoals } = useListGoals();
@@ -1988,6 +2044,7 @@ export default function AnalyticsScreen() {
                 tracker={insights.tracker}
                 range={activeRange}
                 onTargetChange={setTargetMin}
+                lockedToday={isTargetLockedToday}
               />
             </Animated.View>
 
