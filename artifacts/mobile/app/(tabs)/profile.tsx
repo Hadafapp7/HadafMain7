@@ -25,6 +25,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AnimatedBackground from "@/components/AnimatedBackground";
+import { CardSkeleton } from "@/components/CardSkeletonLoader";
 import { useColors } from "@/hooks/useColors";
 import {
   customFetch,
@@ -260,11 +261,27 @@ export default function ProfileScreen() {
     }
   }, [syncLocalCompletedGoalsToDatabase, refetchSessions, refetchGoals, refetchMe, refetchUserProfile]);
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    signOut();
+    try {
+      await AsyncStorage.multiRemove([
+        "@hadaf/profile_complete_v1",
+        "@hadaf/local_goals_backup_v1",
+        "@hadaf/dismissed_goal_cards_v1",
+        "@hadaf/active_focus_session_v1",
+        "@hadaf/mood_logged_day_v1",
+        "hadaf_most_used_apps_v4",
+      ]);
+      queryClient.clear();
+    } catch {}
+    await signOut();
   };
-  const prefs = usePrefs(handleSignOut);
+  const planBadge: { badge: string; type: "pro" | "trial" | "limited" } = sub.isPro
+    ? { badge: "PRO", type: "pro" }
+    : sub.isTrial
+      ? { badge: `${sub.trialDaysLeft}D TRIAL`, type: "trial" }
+      : { badge: "FREE", type: "limited" };
+  const prefs = usePrefs(handleSignOut, planBadge);
 
   // Merge server goals + local goals so GOALS DONE reflects database & any just-completed goal
   const mergedGoals = React.useMemo(() => {
@@ -354,6 +371,9 @@ export default function ProfileScreen() {
         </Animated.View>
 
         {/* ── Stats Row ── */}
+        {refreshing ? (
+          <CardSkeleton rows={3} />
+        ) : (
         <Animated.View
           entering={isWeb ? undefined : FadeInDown.delay(60).springify()}
           style={styles.statsRow}
@@ -365,6 +385,7 @@ export default function ProfileScreen() {
             </View>
           ))}
         </Animated.View>
+        )}
 
         {/* ── Premium Widget (Point 12: Only shown when free trial ended and user has not subscribed) ── */}
         {showProUpgradeCard && (

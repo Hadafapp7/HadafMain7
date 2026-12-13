@@ -27,6 +27,15 @@ class HadafBootReceiver : BroadcastReceiver() {
       if (sessionActive && now >= sessionEnd) {
         prefs.edit().putBoolean(AppBlockerModule.KEY_ACTIVE, false).apply()
       }
+      val goalActive = prefs.getBoolean(AppBlockerModule.KEY_GOAL_ACTIVE, false)
+      val goalEnd = prefs.getLong(AppBlockerModule.KEY_GOAL_END, 0L)
+      if (goalActive && now >= goalEnd) {
+        prefs.edit()
+          .putBoolean(AppBlockerModule.KEY_GOAL_ACTIVE, false)
+          .remove(AppBlockerModule.KEY_GOAL_BLOCKED)
+          .putLong(AppBlockerModule.KEY_GOAL_END, 0L)
+          .apply()
+      }
       HadafAccessibilityService.instance?.syncStateFromPrefs()
     }
   }

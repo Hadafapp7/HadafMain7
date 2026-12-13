@@ -10,6 +10,7 @@ import {
   analyticsSnapshotsTable,
 } from "@workspace/db";
 import { requireAuth } from "../middlewares/requireAuth";
+import { decryptUserPii } from "../lib/pii";
 import { generateWithBedrock, isBedrockConfigured } from "../lib/bedrock";
 
 const router: IRouter = Router();
@@ -71,7 +72,7 @@ router.post("/analytics/diagnostic", requireAuth, async (req, res): Promise<void
   const rangeStart = new Date(now.getTime() - days * DAY_MS);
 
   try {
-    const [[user], goals, sessions, usageEntries] = await Promise.all([
+    const [[rawUser], goals, sessions, usageEntries] = await Promise.all([
       db.select().from(usersTable).where(eq(usersTable.id, userId)),
       db
         .select()
@@ -94,6 +95,7 @@ router.post("/analytics/diagnostic", requireAuth, async (req, res): Promise<void
           )
         ),
     ]);
+    const user = rawUser ? await decryptUserPii(rawUser) : undefined;
 
     // For brand new users with no activity yet, return null diagnostic
     if (usageEntries.length === 0 && sessions.length === 0 && goals.length === 0) {
@@ -234,7 +236,7 @@ router.post("/analytics/diagnostic", requireAuth, async (req, res): Promise<void
       topApps.length > 0
         ? `- Top time sinks: ${topApps.map((a) => `${a.appName} (${fmtMin(a.minutes)})`).join(", ")}`
         : "- Top time sinks: No app usage logged yet",
-      user?.name ? `- User name: ${user.name}` : "",
+      user?.name && !String(user.name).startsWith("pgenc:") ? `- User name: ${user.name}` : "",
     ]
       .filter(Boolean)
       .join("\n");
